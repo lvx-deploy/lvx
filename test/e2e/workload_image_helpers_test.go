@@ -32,61 +32,93 @@ import (
 // budget and cleanup are established by the scenario. It never prints raw CLI
 // output. The caller is responsible for verifying that the worker terminated.
 func runWorkloadImageBuild(ctx context.Context, h *TestHelper, repo *repository.ProjectRepository, image plan.Image, exerciseDetach bool) (concurrentImageIdentity, error) {
-	var detached *concurrentImageIdentity
+	ids, err := runWorkloadImageBatch(ctx, h, repo, []plan.Image{image}, exerciseDetach)
+	if err != nil {
+		return concurrentImageIdentity{}, err
+	}
+	return ids[0], nil
+}
+
+func runWorkloadImageBatch(ctx context.Context, h *TestHelper, repo *repository.ProjectRepository, images []plan.Image, exerciseDetach bool) ([]concurrentImageIdentity, error) {
+	if len(images) < 1 || len(images) > 2 {
+		return nil, fmt.Errorf("invalid build batch size")
+	}
+	var detached []concurrentImageIdentity
 	if exerciseDetach {
-		// A single-image watch omits the image name and ID in its checklist.
-		// Multi-image watches include them, so their marker is not applicable.
-		marker := "[✓] 1/12 Booting image build worker"
-		first := h.RunLiveContextDetachAfter(ctx, []string{marker}, "deploy", "--yes")
+		markers := []string{"[✓] 1/12 Booting image build worker"}
+		if len(images) > 1 {
+			markers = nil
+			for _, image := range images {
+				markers = append(markers, fmt.Sprintf("[✓] %s (%s): 1/12 Booting image build worker", image.Name, image.ID))
+			}
+		}
+		first := h.RunLiveContextDetachAfter(ctx, markers, "deploy", "--yes")
 		if first.ExitCode != 0 || !strings.Contains(first.Output, "resume in-flight deployment watch") || strings.Contains(first.Output, "Image build complete") || strings.Contains(first.Output, "Deployment complete") {
 			writeWorkloadCommandDiagnostic("image-detach-output.txt", first.Output)
-			if current, err := repo.ReadState(); err == nil && workloadImageCapacityBlocked(current, image.ModelID) {
-				return concurrentImageIdentity{}, fmt.Errorf("image worker blocked by insufficient EC2 capacity")
+			if current, err := repo.ReadState(); err == nil {
+				for _, image := range images {
+					if workloadImageCapacityBlocked(current, image.ModelID) {
+						return nil, fmt.Errorf("image worker blocked by insufficient EC2 capacity")
+					}
+				}
 			}
-			return concurrentImageIdentity{}, fmt.Errorf("image build detach assertions failed (exit=%d, resume_hint=%t, image_complete=%t, deploy_complete=%t)", first.ExitCode, strings.Contains(first.Output, "resume in-flight deployment watch"), strings.Contains(first.Output, "Image build complete"), strings.Contains(first.Output, "Deployment complete"))
+			return nil, fmt.Errorf("image build detach assertions failed (exit=%d, resume_hint=%t, image_complete=%t, deploy_complete=%t)", first.ExitCode, strings.Contains(first.Output, "resume in-flight deployment watch"), strings.Contains(first.Output, "Image build complete"), strings.Contains(first.Output, "Deployment complete"))
 		}
 		beforeState, err := repo.ReadState()
 		if err != nil {
-			return concurrentImageIdentity{}, fmt.Errorf("read detached image state")
+			return nil, fmt.Errorf("read detached image state")
 		}
-		before, err := concurrentImageIdentities(beforeState, []plan.Image{image}, false)
-		if err != nil || len(before) != 1 || before[0].TaskID == "" || before[0].WorkerInstance == "" || before[0].LogGroup == "" || before[0].LogStream == "" {
-			return concurrentImageIdentity{}, fmt.Errorf("detached image did not retain its worker and task identity")
+		before, err := concurrentImageIdentities(beforeState, images, false)
+		if err != nil || len(before) != len(images) || before[0].TaskID == "" || before[0].WorkerInstance == "" || before[0].LogGroup == "" || before[0].LogStream == "" {
+			return nil, fmt.Errorf("detached image did not retain its worker and task identity")
 		}
-		detached = &before[0]
-		checkpoint := h.RunLiveContextDetachAfter(ctx, []string{marker}, "deploy", "--yes")
+		if len(before) > 1 {
+			if err := validateDistinctConcurrentImageIdentities(before, false); err != nil {
+				return nil, err
+			}
+		}
+		detached = before
+		checkpoint := h.RunLiveContextDetachAfter(ctx, markers, "deploy", "--yes")
 		if checkpoint.ExitCode != 0 || !strings.Contains(checkpoint.Output, "Resuming In-flight Deployment Watch") || strings.Contains(checkpoint.Output, "Are you sure you want to proceed with deploying these changes?") {
-			return concurrentImageIdentity{}, fmt.Errorf("image build resume did not meet the watch assertions")
+			return nil, fmt.Errorf("image build resume did not meet the watch assertions")
 		}
 		afterState, err := repo.ReadState()
 		if err != nil {
-			return concurrentImageIdentity{}, fmt.Errorf("read resumed image state")
+			return nil, fmt.Errorf("read resumed image state")
 		}
-		after, err := concurrentImageIdentities(afterState, []plan.Image{image}, false)
+		after, err := concurrentImageIdentities(afterState, images, false)
 		if err != nil || requireStableConcurrentImageIdentities(before, after) != nil {
-			return concurrentImageIdentity{}, fmt.Errorf("image task or worker changed during resume")
+			return nil, fmt.Errorf("image task or worker changed during resume")
 		}
 	}
 	result := h.RunLiveContextAttached(ctx, "deploy", "--yes", "--wait-services")
 	if result.ExitCode != 0 {
-		return concurrentImageIdentity{}, fmt.Errorf("image deployment failed with exit code %d", result.ExitCode)
+		return nil, fmt.Errorf("image deployment failed with exit code %d", result.ExitCode)
 	}
 	if exerciseDetach && !strings.Contains(result.Output, "Resuming In-flight Deployment Watch") {
-		return concurrentImageIdentity{}, fmt.Errorf("image deployment did not resume the existing task")
+		return nil, fmt.Errorf("image deployment did not resume the existing task")
 	}
 	settled, err := repo.ReadState()
 	if err != nil {
-		return concurrentImageIdentity{}, fmt.Errorf("read settled image state")
+		return nil, fmt.Errorf("read settled image state")
 	}
-	identities, err := concurrentImageIdentities(settled, []plan.Image{image}, true)
-	if err != nil || len(identities) != 1 || identities[0].AMI == "" || len(identities[0].SnapshotIDs) == 0 {
-		return concurrentImageIdentity{}, fmt.Errorf("image did not settle with an AMI and snapshot")
+	identities, err := concurrentImageIdentities(settled, images, true)
+	if err != nil || len(identities) != len(images) || identities[0].AMI == "" || len(identities[0].SnapshotIDs) == 0 {
+		return nil, fmt.Errorf("image did not settle with an AMI and snapshot")
 	}
-	identity := identities[0]
-	if detached != nil {
-		identity.TaskID, identity.WorkerInstance, identity.LogGroup, identity.LogStream = detached.TaskID, detached.WorkerInstance, detached.LogGroup, detached.LogStream
+	if len(images) > 1 {
+		if err := validateDistinctConcurrentImageIdentities(identities, true); err != nil {
+			return nil, err
+		}
 	}
-	return identity, nil
+	for i, worker := range detached {
+		id := &identities[i]
+		if worker.ImageID != id.ImageID {
+			return nil, fmt.Errorf("settled build identity changed")
+		}
+		id.TaskID, id.WorkerInstance, id.LogGroup, id.LogStream = worker.TaskID, worker.WorkerInstance, worker.LogGroup, worker.LogStream
+	}
+	return identities, nil
 }
 
 func workloadImageCapacityBlocked(project state.Project, modelID string) bool {

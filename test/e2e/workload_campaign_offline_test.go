@@ -29,6 +29,7 @@ import (
 	"time"
 
 	"lvx-deploy/internal/defaults"
+	"lvx-deploy/internal/ec2quota"
 	"lvx-deploy/internal/repository"
 	"lvx-deploy/internal/types/common"
 	"lvx-deploy/internal/types/plan"
@@ -44,7 +45,7 @@ func campaignEnv(t *testing.T) map[string]string {
 	}
 	now := time.Now().UTC()
 	return map[string]string{
-		envCampaignCommit: strings.Repeat("a", 40), envCampaignHash: hash, envCampaignRows: "general-g5,general-g6",
+		envBuildConcurrency: "2", envCampaignCommit: strings.Repeat("a", 40), envCampaignHash: hash, envCampaignRows: "general-g5,general-g6",
 		EnvE2EAWSWorkloadManifest: file, EnvE2EAWSMaxGPUInstances: "2", EnvE2EAWSMaxGVTvCPUs: "16",
 		EnvE2EAWSWorkloadCeiling: "50", EnvE2EAWSWorkloadHourly: "300", EnvE2EAWSWorkloadFixed: "600", EnvE2EAWSWorkloadReserve: "1000",
 		EnvE2EAWSWorkloadStarted: now.Add(-time.Minute).Format(time.RFC3339), EnvE2EAWSWorkloadDeadline: now.Add(7 * time.Hour).Format(time.RFC3339), EnvE2EAWSWorkloadCleanupMinutes: "90",
@@ -99,7 +100,8 @@ func TestSharedCampaignLifecycle(t *testing.T) {
 		{"expired", "BLOCKED", "NOT RUN", "NOT RUN", "PASS", 0},
 		{"cancel", "PASS", "PASS", "NOT RUN", "PASS", 1},
 		{"teardown", "PASS", "PASS", "PASS", "FAIL", 2},
-		{"evidence", "PASS", "IN PROGRESS", "NOT RUN", "PASS", 0},
+		{"build", "PASS", "NOT RUN", "NOT RUN", "PASS", 0},
+		{"evidence", "PASS", "NOT RUN", "NOT RUN", "PASS", 0},
 	} {
 		t.Run(tc.mode, func(t *testing.T) {
 			ctx, cancel := context.WithCancel(t.Context())
@@ -119,6 +121,17 @@ func TestSharedCampaignLifecycle(t *testing.T) {
 						return fail
 					}
 					return nil
+				},
+				build: func(ctx context.Context, batch []workloadMatrixSpec, measure measureBuildPhase) error {
+					return measure("image builds", []string{batch[0].Row.ID, batch[1].Row.ID}, func() error {
+						if tc.mode == "pass" {
+							time.Sleep(2 * time.Millisecond)
+						}
+						if tc.mode == "build" {
+							return fail
+						}
+						return nil
+					})
 				},
 				row: func(ctx context.Context, s workloadMatrixSpec) (string, error) {
 					if deadline, _ := ctx.Deadline(); !deadline.Equal(budget.WorkDeadline) {
@@ -161,6 +174,12 @@ func TestSharedCampaignLifecycle(t *testing.T) {
 					return nil
 				},
 			})
+			if tc.mode == "pass" && (last.Builds != "PASS" || len(last.Phases) != 1 || last.Phases[0].ElapsedMS < 1 || !slices.Equal(last.Phases[0].Rows, []string{"general-g5", "general-g6"})) {
+				t.Fatal("missing batch timing or identity")
+			}
+			if tc.mode == "build" && (last.Builds != "FAIL" || len(last.Phases) != 1 || last.Phases[0].Status != "FAIL") {
+				t.Fatal("build failure lost")
+			}
 			if (err == nil) != (tc.mode == "pass") || cleanup != 1 || setup > 1 || rows != tc.calls || last.Setup != tc.setup || last.Teardown != tc.final || last.Rows[0].Status != tc.first || last.Rows[1].Status != tc.second {
 				t.Fatalf("setup=%d rows=%d cleanup=%d last=%+v err=%v", setup, rows, cleanup, last, err)
 			}
@@ -322,36 +341,91 @@ func TestSharedCampaignG5G6Planning(t *testing.T) {
 	h.InitProject("campaign-test", "us-east-1").AssertSuccess(t)
 	h.RunWithEnv(env, "network", "edge", "add", "--nat-mode", "single").AssertSuccess(t)
 	repo := repository.NewWithPaths(filepath.Join(h.tempDir, defaults.PlanFileName), filepath.Join(h.tempDir, defaults.StateFileName))
-	var first plan.Image
+	h.RunWithEnv(env, "model", "add", campaignPin(specs[0]), "--name", "qual-general-g5", "--yes").AssertSuccess(t)
+	p, err := repo.ReadPlan()
+	if err != nil || len(p.Models) != 1 || p.Models[0].Resolved == nil || p.Models[0].OnDeploy != common.ActionCreate {
+		t.Fatal("expected one pending CPU staging task")
+	}
+	model := p.Models[0]
+	p.Network.Foundation.OnDeploy = ""
+	p.Network.Edge.OnDeploy = ""
+	p.Models[0].OnDeploy = ""
+	if err := repo.WritePlan(p); err != nil {
+		t.Fatal(err)
+	}
+	settled := state.Project{ID: p.ID, Name: p.Name, Provider: state.ProjectProvider{AWS: &state.ProviderAWS{Region: "us-east-1"}}, Network: state.Network{Status: state.NetworkStatusReady}, Models: []state.Model{{Component: state.Component{ID: model.ID}, Source: model.Resolved.Source, Status: state.ModelStatusReady}}}
+	if err := repo.WriteState(settled); err != nil {
+		t.Fatal(err)
+	}
+	builds := map[string]string{}
 	for i, spec := range specs {
 		h.RunWithEnv(env, campaignImageArgs(spec)...).AssertSuccess(t)
-		p, err := repo.ReadPlan()
-		if err != nil || len(p.Images) != 1 || !p.Network.Edge.Enabled {
-			t.Fatal("expected one image and the shared edge")
+		p, err = repo.ReadPlan()
+		if err != nil || len(p.Images) != i+1 || !p.Network.Edge.Enabled || len(p.Models) != 1 {
+			t.Fatal("expected both images to share one staged model and network")
 		}
-		img := p.Images[0]
-		if img.Resolved == nil || img.Resolved.Runtime.Tag != spec.Campaign.RuntimeVersion || img.Resolved.Model.Source.HFRevision() != spec.Revision || img.InstanceType != spec.Row.InstanceType || !maps.Equal(img.Inference.RuntimeArgs, workloadRuntimeArgs(8192, 128)) {
+		idx := slices.IndexFunc(p.Images, func(img plan.Image) bool { return img.Name == "qual-"+spec.Row.ID })
+		if idx < 0 {
+			t.Fatal("campaign image missing")
+		}
+		img := p.Images[idx]
+		if img.ModelID != model.ID || img.Resolved == nil || img.Resolved.Runtime.Tag != spec.Campaign.RuntimeVersion || img.Resolved.Model.Source.HFRevision() != spec.Revision || img.InstanceType != spec.Row.InstanceType || !maps.Equal(img.Inference.RuntimeArgs, workloadRuntimeArgs(8192, 128)) {
 			t.Fatal("planned image differs from campaign")
 		}
-		if i == 1 {
-			if img.ModelID != first.ModelID || first.ID == img.ID || first.InstanceType == img.InstanceType {
-				t.Fatal("expected a fresh G6 image with the original staged model")
-			}
-			break
-		}
-		first = img
-		src := img.Resolved.Model.Source
-		p.Network.Foundation.OnDeploy = ""
-		p.Network.Edge.OnDeploy = ""
-		p.Images = nil
-		p.Models = []plan.Model{{Component: plan.Component{ID: img.ModelID}, Ref: spec.Row.Model + ":" + spec.Revision, Resolved: &plan.ModelResolution{Source: src}}}
-		if err := repo.WritePlan(p); err != nil {
+		// The local registry returns a synthetic digest. Validate the remaining
+		// CLI-resolved inputs against the same gate used before a live launch.
+		resolved := *img.Resolved
+		resolved.Runtime.Digest = spec.RuntimeDigest
+		img.Resolved = &resolved
+		if err := validateWorkloadImage(spec, img); err != nil {
 			t.Fatal(err)
 		}
-		settled := state.Project{ID: p.ID, Name: p.Name, Provider: state.ProjectProvider{AWS: &state.ProviderAWS{Region: "us-east-1"}}, Network: state.Network{Status: state.NetworkStatusReady}, Models: []state.Model{{Component: state.Component{ID: img.ModelID}, Source: src, Status: state.ModelStatusReady}}}
-		if err := repo.WriteState(settled); err != nil {
-			t.Fatal(err)
-		}
+		builds[img.ID] = img.InstanceType
+	}
+	summary, err := summarizeApprovedGPUPlan(p, settled, "", builds)
+	if err != nil || summary.ImageBuildWorkers != 2 || summary.MaximumInstances != 2 {
+		t.Fatalf("mixed preflight: %+v %v", summary, err)
+	}
+	if _, err := summarizeLiveGPUPlan(p, settled, specs[0].Row.InstanceType); err == nil {
+		t.Fatal("isolated preflight accepted mixed hardware")
+	}
+	builds[p.Images[0].ID] = p.Images[1].InstanceType
+	if _, err := summarizeApprovedGPUPlan(p, settled, "", builds); err == nil {
+		t.Fatal("accepted changed worker type")
+	}
+	delete(builds, p.Images[0].ID)
+	if _, err := summarizeApprovedGPUPlan(p, settled, "", builds); err == nil {
+		t.Fatal("accepted unapproved build")
+	}
+	c := sharedWorkloadProject{ready: map[string]campaignImage{}}
+	for i, img := range p.Images {
+		p.Images[i].OnDeploy = ""
+		identity := concurrentImageIdentity{ImageID: img.ID, AMI: fmt.Sprintf("ami-%d", i), SnapshotIDs: []string{fmt.Sprintf("snap-%d", i)}}
+		c.ready[img.ID] = campaignImage{img.Name, img, identity}
+		si := state.Image{Component: state.Component{ID: img.ID}, Status: state.ImageStatusReady, ModelID: img.ModelID, InstanceType: img.InstanceType}
+		si.Build.Destination.AMIID = identity.AMI
+		si.Build.Destination.RootSnapshotIDs = identity.SnapshotIDs
+		settled.Images = append(settled.Images, si)
+	}
+	if err := c.verifyImages(p, settled); err != nil {
+		t.Fatal(err)
+	}
+	if !c.matchArtifacts([]string{"ami-1", "ami-0"}, false) || c.matchArtifacts([]string{"ami-1"}, false) || c.matchArtifacts([]string{"snap-0", "snap-1", "extra"}, true) {
+		t.Fatal("retained inventory mismatch")
+	}
+	delete(c.ready, p.Images[0].ID)
+	p.Images = p.Images[1:]
+	settled.Images = settled.Images[1:]
+	if err := c.verifyImages(p, settled); err != nil || !c.matchArtifacts([]string{"snap-1"}, true) || c.matchArtifacts([]string{"ami-1", "ami-0"}, false) {
+		t.Fatal("incorrect cleanup with retained sibling")
+	}
+	settled.Images[0].Build.Destination.AMIID = "replaced"
+	if c.verifyImages(p, settled) == nil {
+		t.Fatal("accepted substituted AMI")
+	}
+	settled.Images = nil
+	if c.verifyImages(p, settled) == nil {
+		t.Fatal("accepted missing sibling")
 	}
 }
 
@@ -386,5 +460,98 @@ func TestCampaignFinalInventory(t *testing.T) {
 		if err := c.verifyFinalInventory(t.Context()); (err == nil) != (leak == "") {
 			t.Fatalf("leak=%q err=%v", leak, err)
 		}
+	}
+}
+
+func TestCampaignBuildHeadroom(t *testing.T) {
+	env := campaignEnv(t)
+	get := func(k string) string { return env[k] }
+	rows, _, err := loadSharedRows(get)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, v := range []string{"", "0", "3", "many"} {
+		env[envBuildConcurrency] = v
+		if _, _, err := loadSharedRows(get); err == nil {
+			t.Fatalf("accepted concurrency %q", v)
+		}
+	}
+	cost := map[string]int{"g5.xlarge": 4, "g6.2xlarge": 8}
+	for _, tc := range []struct{ used, limit, want int }{{0, 2, 2}, {4, 2, 2}, {5, 2, 1}, {12, 2, 1}, {13, 2, 0}, {0, 1, 1}} {
+		batch, err := nextCampaignBatch(rows, liveGVTUsage{tc.used, cost}, tc.limit, 16)
+		if len(batch) != tc.want || (err == nil) != (tc.want > 0) {
+			t.Fatalf("headroom %+v: %d %v", tc, len(batch), err)
+		}
+	}
+	if !needsSharedStage(rows, nil) || needsSharedStage(rows, map[string]string{campaignPin(rows[0]): "mdl-cached"}) {
+		t.Fatal("expected a single shared staging task only on cache miss")
+	}
+	rows[1].Revision = strings.Repeat("b", 40)
+	if needsSharedStage(rows, nil) {
+		t.Fatal("grouped different checkpoints")
+	}
+	delete(cost, "g6.2xlarge")
+	if _, err := nextCampaignBatch(rows, liveGVTUsage{0, cost}, 2, 16); err == nil {
+		t.Fatal("unknown vCPU demand")
+	}
+}
+
+func TestCampaignMixedPreflight(t *testing.T) {
+	root, dir := writeLivePreflightFixture(t, 2)
+	cfg := validLiveScenarioConfig(root, dir, 2)
+	repo := repository.NewWithPaths(filepath.Join(dir, defaults.PlanFileName), filepath.Join(dir, defaults.StateFileName))
+	p, err := repo.ReadPlan()
+	if err != nil {
+		t.Fatal(err)
+	}
+	p.Images[1].InstanceType = "g6.2xlarge"
+	p.Images[1].Resolved.GPU.InstanceType = "g6.2xlarge"
+	p.Images[1].Resolved.GPU.VCPU = 8
+	cfg.BuildTypes = map[string]string{}
+	for i, img := range p.Images {
+		p.Images[i].OnDeploy = common.ActionCreate
+		cfg.BuildTypes[img.ID] = img.InstanceType
+	}
+	if err := repo.WritePlan(p); err != nil {
+		t.Fatal(err)
+	}
+	offered := map[string]bool{}
+	runner := livePreflightProcessFunc(func(ctx context.Context, name string, args ...string) ([]byte, error) {
+		if name == "git" {
+			return nil, nil
+		}
+		if name != "aws" || len(args) < 2 {
+			return nil, fmt.Errorf("unexpected command")
+		}
+		switch args[1] {
+		case "describe-instance-type-offerings":
+			for _, typ := range cfg.BuildTypes {
+				if slices.Contains(args, "Name=instance-type,Values="+typ) {
+					offered[typ] = true
+					return []byte(fmt.Sprintf(`{"InstanceTypeOfferings":[{"InstanceType":%q}]}`, typ)), nil
+				}
+			}
+		case "describe-instances":
+			return []byte(`{"Reservations":[{"Instances":[{"InstanceType":"g5.xlarge"}]}]}`), nil
+		case "describe-instance-types":
+			if !slices.Contains(args, "g5.xlarge") || !slices.Contains(args, "g6.2xlarge") {
+				t.Fatal("did not price both types")
+			}
+			return []byte(`{"InstanceTypes":[{"InstanceType":"g5.xlarge","VCpuInfo":{"DefaultVCpus":4}},{"InstanceType":"g6.2xlarge","VCpuInfo":{"DefaultVCpus":8}}]}`), nil
+		}
+		return nil, fmt.Errorf("unexpected inventory")
+	})
+	calls := 0
+	deps := liveScenarioPreflightDeps{Process: runner, RunCandidate: func(context.Context) *CmdResult {
+		calls++
+		return &CmdResult{Output: "Automation Role Identity Project Account Result: READY " + ec2quota.FamilyGVT.QuotaName()}
+	}}
+	cfg.MaxGVTvCPUs = 15
+	if _, err := runLiveScenarioPreflight(t.Context(), cfg, deps); err == nil || calls != 0 {
+		t.Fatal("ignored concurrent account usage")
+	}
+	cfg.MaxGVTvCPUs = 16
+	if _, err := runLiveScenarioPreflight(t.Context(), cfg, deps); err != nil || calls != 1 || len(offered) != 2 {
+		t.Fatalf("expected both approved types: %v", err)
 	}
 }

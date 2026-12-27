@@ -51,12 +51,14 @@ runbook. Resolve missing limits before any AWS call. Follow the credential locat
 exposing values. Use the tracked candidate manifest explicitly. Keep the lifecycle regression in
 its own project. Include the separate CPU staging fixture in its approval. For representative rows,
 follow the shared compatibility campaign section of test/qualification/runbook.md. Confirm the
-ordered row IDs, peak limits, single spending ceiling, work deadline and cleanup reserve. Use the
-campaign runner once, never a loop of isolated tests. Preserve isolated mode for independent reruns.
+ordered row IDs, build concurrency, CPU staging, peak limits, spending ceiling, work deadline
+and cleanup reserve. Run one campaign. Let it batch image builds within the approved capacity.
+Wait for all builds and worker termination before sequential service tests. Review batch and
+service timings separately. Preserve isolated mode for independent reruns.
 
-A shared setup failure blocks the group. Continue after an isolated assertion failure only when
-the runner verifies the reset. Stop on lost access, unsafe failures, exhausted limits or unresolved
-cleanup. Record unattempted rows separately and verify final teardown with direct inventory.
+A setup, staging or build failure blocks the group. Continue after an isolated assertion failure
+only when the runner verifies the reset. Stop on lost access, unsafe failures, exhausted limits or
+unresolved cleanup. Record unattempted rows separately and verify final teardown with direct inventory.
 Recover only within the authorized scope.
 
 Keep raw evidence private. Follow the retention policy and result template, preserving failures and

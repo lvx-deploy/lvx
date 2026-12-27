@@ -103,7 +103,9 @@ Record what was reused and why, or rerun the regression. Never relabel an earlie
 **Runtime compatibility.** Use one [shared campaign](runbook.md#shared-compatibility-campaign)
 for an approved group of representative rows. Keep separate image builds on each specified GPU.
 An AMI built on G5 and served on G6 would leave the G6 build untested. Reuse staged weights only
-for the same repository and revision. Each row owns its service, endpoint, key, load generator,
+for the same repository and revision. Run up to two image workers within the approved limits.
+A failed batch stops the campaign before any service starts. Test services sequentially after
+all image workers have terminated. Each row owns its service, endpoint, key, load generator,
 measurements, applicable reasoning and media probes, and two-instance overlap. Check startup,
 authentication, streaming, context, execution precision, privacy and no-op deployment on every row.
 

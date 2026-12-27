@@ -140,9 +140,11 @@ maintainer decisions. Get authorization before posting, running AWS tests or pro
 
 Keep lifecycle regression isolated. For approved compatibility rows, follow the
 [shared campaign procedure](test/qualification/runbook.md#shared-compatibility-campaign).
-One runner owns the project, budget and final teardown. Stop if shared setup fails or a row
-cannot restore the verified baseline. Keep unattempted rows marked `NOT RUN` and report cleanup
-separately. Never chain isolated AWS scenarios in a shared project.
+One runner owns the project, budget and final teardown. Confirm build concurrency and CPU staging.
+Use one deploy per build batch. Test services sequentially after all image workers terminate.
+Stop if setup, staging or a build fails, or a row cannot restore the verified baseline.
+Keep unattempted rows marked `NOT RUN` and report cleanup separately. Never chain isolated
+AWS scenarios in a shared project.
 
 ## Documentation and qualification
 

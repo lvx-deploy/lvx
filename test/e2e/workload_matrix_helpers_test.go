@@ -222,7 +222,10 @@ type workloadStep struct {
 	// AbortOnFailure marks checks whose failure makes later work unsafe.
 	AbortOnFailure bool
 }
-type workloadResult struct{ ID, Name, Status string }
+type workloadResult struct {
+	ID, Name, Status string
+	ElapsedMS        int64
+}
 
 func workloadStepID(name string) string {
 	return strings.ReplaceAll(strings.ReplaceAll(strings.ToLower(name), " ", "-"), "/", "-")
@@ -282,13 +285,14 @@ func executeWorkloadSteps(ctx context.Context, provision, checks []workloadStep,
 	defer func() {
 		cleanupCtx, cancel := context.WithTimeout(context.Background(), cleanupTimeout)
 		defer cancel()
+		start := time.Now()
 		err := cleanup.Run(cleanupCtx)
 		status := "PASS"
 		if err != nil {
 			status = "FAIL"
 			resultErr = errors.Join(resultErr, fmt.Errorf("cleanup failed"))
 		}
-		results = append(results, workloadResult{ID: workloadStepID(cleanup.Name), Name: cleanup.Name, Status: status})
+		results = append(results, workloadResult{ID: workloadStepID(cleanup.Name), Name: cleanup.Name, Status: status, ElapsedMS: time.Since(start).Milliseconds()})
 	}()
 	for i, step := range provision {
 		if err := ctx.Err(); err != nil {
@@ -297,22 +301,24 @@ func executeWorkloadSteps(ctx context.Context, provision, checks []workloadStep,
 			}
 			return results, err
 		}
+		start := time.Now()
 		if err := step.Run(ctx); err != nil {
-			results = append(results, workloadResult{ID: workloadStepID(step.Name), Name: step.Name, Status: "FAIL"})
+			results = append(results, workloadResult{ID: workloadStepID(step.Name), Name: step.Name, Status: "FAIL", ElapsedMS: time.Since(start).Milliseconds()})
 			for _, skipped := range append(append([]workloadStep(nil), provision[i+1:]...), checks...) {
 				results = append(results, workloadResult{ID: workloadStepID(skipped.Name), Name: skipped.Name, Status: "NOT RUN"})
 			}
 			return results, fmt.Errorf("%s failed", step.Name)
 		}
-		results = append(results, workloadResult{ID: workloadStepID(step.Name), Name: step.Name, Status: "PASS"})
+		results = append(results, workloadResult{ID: workloadStepID(step.Name), Name: step.Name, Status: "PASS", ElapsedMS: time.Since(start).Milliseconds()})
 	}
 	for index, step := range checks {
 		if ctx.Err() != nil {
 			results = append(results, workloadResult{ID: workloadStepID(step.Name), Name: step.Name, Status: "NOT RUN"})
 			continue
 		}
+		start := time.Now()
 		if err := step.Run(ctx); err != nil {
-			results = append(results, workloadResult{ID: workloadStepID(step.Name), Name: step.Name, Status: "FAIL"})
+			results = append(results, workloadResult{ID: workloadStepID(step.Name), Name: step.Name, Status: "FAIL", ElapsedMS: time.Since(start).Milliseconds()})
 			resultErr = errors.Join(resultErr, fmt.Errorf("%s failed", step.Name))
 			if step.AbortOnFailure {
 				for _, skipped := range checks[index+1:] {
@@ -322,7 +328,7 @@ func executeWorkloadSteps(ctx context.Context, provision, checks []workloadStep,
 			}
 			continue
 		}
-		results = append(results, workloadResult{ID: workloadStepID(step.Name), Name: step.Name, Status: "PASS"})
+		results = append(results, workloadResult{ID: workloadStepID(step.Name), Name: step.Name, Status: "PASS", ElapsedMS: time.Since(start).Milliseconds()})
 	}
 	if ctx.Err() != nil {
 		resultErr = errors.Join(resultErr, ctx.Err())

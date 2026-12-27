@@ -27,16 +27,20 @@ import (
 )
 
 const (
-	envRunCampaign    = "LVX_E2E_AWS_RUN_WORKLOAD_CAMPAIGN"
-	envCampaignRows   = "LVX_E2E_AWS_WORKLOAD_ROWS"
-	envCampaignCommit = "LVX_E2E_AWS_CAMPAIGN_COMMIT"
-	envCampaignHash   = "LVX_E2E_AWS_CAMPAIGN_MANIFEST_SHA256"
+	envBuildConcurrency = "LVX_E2E_AWS_BUILD_CONCURRENCY"
+	envRunCampaign      = "LVX_E2E_AWS_RUN_WORKLOAD_CAMPAIGN"
+	envCampaignRows     = "LVX_E2E_AWS_WORKLOAD_ROWS"
+	envCampaignCommit   = "LVX_E2E_AWS_CAMPAIGN_COMMIT"
+	envCampaignHash     = "LVX_E2E_AWS_CAMPAIGN_MANIFEST_SHA256"
 )
 
-// Resolve the whole selection before any AWS mutation. These limits apply to
-// sequential work, so the parent ceiling is the peak, not the sum.
+// The largest approved overlap sets the project ceiling. Every concurrent
+// batch must also fit that ceiling after accounting for regional usage.
 func loadSharedRows(getenv func(string) string) ([]workloadMatrixSpec, workloadBudget, error) {
 	var budget workloadBudget
+	if n := getenv(envBuildConcurrency); n != "1" && n != "2" {
+		return nil, budget, fmt.Errorf("approve a build concurrency of 1 or 2")
+	}
 	if strings.TrimSpace(getenv(EnvE2EAWSWorkloadManifest)) == "" || !workloadRevisionPattern.MatchString(getenv(envCampaignCommit)) ||
 		getenv(EnvE2EAWSWorkloadRow) != "" || getenv(EnvE2EAWSWorkloadRevision) != "" || getenv(EnvE2EAWSRunWorkloadMatrix) != "" || getenv(EnvE2EAWSPreflightInstanceType) != "" {
 		return nil, budget, fmt.Errorf("select a pinned campaign without isolated row controls")
@@ -122,7 +126,21 @@ func validateCampaignEvidence(root, dir string) error {
 	return nil
 }
 
+type campaignPhase struct {
+	Name      string
+	Rows      []string
+	Status    string
+	ElapsedMS int64
+}
+
+type measureBuildPhase func(string, []string, func() error) error
+
 type campaignResult struct {
+	Builds                 string
+	BuildConcurrency       int
+	CLIHash, SidecarHash   string
+	Phases                 []campaignPhase
+	SetupMS, TeardownMS    int64
 	Commit, ManifestSHA256 string
 	Setup, Teardown        string
 	Rows                   []workloadResult
@@ -144,16 +162,17 @@ func (r campaignResult) save(dir string) error {
 // assertion failure stays failed even if later workloads succeed.
 type campaignActions struct {
 	setup    func(context.Context) error
+	build    func(context.Context, []workloadMatrixSpec, measureBuildPhase) error
 	row      func(context.Context, workloadMatrixSpec) (string, error)
 	teardown func(context.Context) error
 	save     func(campaignResult) error
 }
 
 func executeCampaign(ctx context.Context, commit string, specs []workloadMatrixSpec, budget workloadBudget, a campaignActions) (err error) {
-	if len(specs) == 0 || a.setup == nil || a.row == nil || a.teardown == nil || a.save == nil {
+	if len(specs) == 0 || a.setup == nil || a.build == nil || a.row == nil || a.teardown == nil || a.save == nil {
 		return fmt.Errorf("incomplete campaign")
 	}
-	result := campaignResult{Commit: commit, ManifestSHA256: specs[0].ManifestSHA256, Setup: "NOT RUN", Teardown: "NOT RUN"}
+	result := campaignResult{Commit: commit, ManifestSHA256: specs[0].ManifestSHA256, Setup: "NOT RUN", Builds: "NOT RUN", Teardown: "NOT RUN"}
 	for _, s := range specs {
 		result.Rows = append(result.Rows, workloadResult{ID: s.Row.ID, Name: s.Row.ID, Status: "NOT RUN"})
 	}
@@ -170,7 +189,9 @@ func executeCampaign(ctx context.Context, commit string, specs []workloadMatrixS
 		defer stop()
 		result.Teardown = "IN PROGRESS"
 		err = errors.Join(err, a.save(result))
+		start := time.Now()
 		teardownErr := a.teardown(cleanup)
+		result.TeardownMS = time.Since(start).Milliseconds()
 		result.Teardown = "PASS"
 		if teardownErr != nil {
 			result.Teardown = "FAIL"
@@ -186,11 +207,47 @@ func executeCampaign(ctx context.Context, commit string, specs []workloadMatrixS
 		result.Setup = "BLOCKED"
 		return e
 	}
-	if e := a.setup(work); e != nil {
+	start := time.Now()
+	setupErr := a.setup(work)
+	result.SetupMS = time.Since(start).Milliseconds()
+	if setupErr != nil {
 		result.Setup = "BLOCKED"
-		return e
+		return setupErr
 	}
 	result.Setup = "PASS"
+	measure := func(name string, ids []string, fn func() error) error {
+		if e := gate(); e != nil {
+			return e
+		}
+		result.Phases = append(result.Phases, campaignPhase{Name: name, Rows: ids, Status: "IN PROGRESS"})
+		if e := a.save(result); e != nil {
+			return e
+		}
+		start := time.Now()
+		e := fn()
+		phase := &result.Phases[len(result.Phases)-1]
+		phase.ElapsedMS = time.Since(start).Milliseconds()
+		phase.Status = "PASS"
+		if e != nil {
+			phase.Status = "FAIL"
+		}
+		return errors.Join(e, a.save(result))
+	}
+	if e := gate(); e != nil {
+		return e
+	}
+	result.Builds = "IN PROGRESS"
+	if e := a.save(result); e != nil {
+		return e
+	}
+	if e := a.build(work, specs, measure); e != nil {
+		result.Builds = "BLOCKED"
+		if len(result.Phases) > 0 && result.Phases[len(result.Phases)-1].Status == "FAIL" {
+			result.Builds = "FAIL"
+		}
+		return e
+	}
+	result.Builds = "PASS"
 	for i, s := range specs {
 		if e := gate(); e != nil {
 			return errors.Join(err, e)
@@ -199,7 +256,9 @@ func executeCampaign(ctx context.Context, commit string, specs []workloadMatrixS
 		if e := a.save(result); e != nil {
 			return errors.Join(err, e)
 		}
+		start := time.Now()
 		status, rowErr := a.row(work, s)
+		result.Rows[i].ElapsedMS = time.Since(start).Milliseconds()
 		result.Rows[i].Status = status
 		if status != "PASS" {
 			err = errors.Join(err, fmt.Errorf("workload %s: %s", s.Row.ID, status))

@@ -28,9 +28,11 @@ campaign.
 | ------------------------- | -------------------------- | ---------------------------- | --------------------- |
 |                           | `NOT RUN`                  |                              |                       |
 
-For a shared campaign, record the row order, shared setup, retained weights and caches, each
-row's reset and the final teardown separately. Identify the isolated regression that covered
-lifecycle checks. Mark untouched rows `NOT RUN` when a shared prerequisite failed.
+For a shared campaign, record the approved concurrency, actual build batches, retained weights
+and caches, and service order. Include elapsed times for setup, shared staging, each build batch,
+service deployment, measurements, resets and teardown. Count overlapping builds once per batch.
+Record a failed build separately from any service checks that never started. Identify the isolated
+regression that covered lifecycle checks. Mark untouched rows `NOT RUN` when a shared prerequisite failed.
 
 Identify owners of shared operational checks. Keep measurements with their actual inputs, method,
 samples, output lengths, failures, and dates. Separate cold start from warm latency; dated price

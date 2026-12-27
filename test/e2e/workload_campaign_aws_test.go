@@ -20,12 +20,12 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
 
 	"lvx-deploy/internal/defaults"
-	"lvx-deploy/internal/deploy/providers/aws/pullthrough"
 	"lvx-deploy/internal/repository"
 	"lvx-deploy/internal/types/common"
 	"lvx-deploy/internal/types/plan"
@@ -78,6 +78,8 @@ func TestWorkloadCampaignAWS(t *testing.T) {
 		scope:       liveInventoryScope{ProjectID: project.ProjectID, Region: project.Region, Profile: project.Profile},
 		dir:         dir, budget: budget, models: make(map[string]string), configs: make(map[string]liveScenarioPreflightConfig),
 	}
+	c.concurrency, _ = strconv.Atoi(os.Getenv(envBuildConcurrency)) // validated by loadSharedRows
+	c.ready = make(map[string]campaignImage)
 	p, s, err := c.read()
 	if err != nil {
 		t.Fatal(err)
@@ -101,7 +103,8 @@ func TestWorkloadCampaignAWS(t *testing.T) {
 		if cfg.ExpectedAccountID != project.AccountID || cfg.ExpectedProfile != project.Profile || cfg.ExpectedRegion != project.Region || cfg.ExpectedProjectName != project.Name {
 			t.Fatal("campaign identity does not match the approved disposable project")
 		}
-		cfg.MaxGPUInstances = 1 // first build and service, then explicit overlap check
+		c.ceiling = max(c.ceiling, spec.MaxGVTvCPUs)
+		cfg.MaxGPUInstances = 1 // initial service, then explicit overlap check
 		cfg.MaxGVTvCPUs = spec.MaxGVTvCPUs
 		c.configs[spec.Row.ID] = cfg
 	}
@@ -114,7 +117,10 @@ func TestWorkloadCampaignAWS(t *testing.T) {
 	}
 	t.Logf("campaign source=%s CLI sha256=%s sidecar sha256=%s manifest=%s", strings.TrimSpace(string(commit)), cliHash, sidecar, specs[0].ManifestSHA256)
 	err = executeCampaign(t.Context(), strings.TrimSpace(string(commit)), specs, budget, campaignActions{
-		setup: c.setup, row: c.row, teardown: c.teardown, save: func(r campaignResult) error { return r.save(dir) },
+		setup: c.setup, build: c.build, row: c.row, teardown: c.teardown, save: func(r campaignResult) error {
+			r.BuildConcurrency, r.CLIHash, r.SidecarHash = c.concurrency, cliHash, sidecar
+			return r.save(dir)
+		},
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -123,6 +129,8 @@ func TestWorkloadCampaignAWS(t *testing.T) {
 
 type sharedWorkloadProject struct {
 	workloadRun
+	concurrency, ceiling           int
+	ready                          map[string]campaignImage
 	scope                          liveInventoryScope
 	budget                         workloadBudget
 	dir                            string
@@ -172,6 +180,9 @@ func (c *sharedWorkloadProject) preflight(ctx context.Context, cfg liveScenarioP
 }
 
 func (c *sharedWorkloadProject) setup(ctx context.Context) error {
+	if err := requireAppliedGVTQuota(ctx, c.runner, c.scope, c.ceiling); err != nil {
+		return err
+	}
 	// Network edge add also plans the foundation. Project storage, credentials
 	// and runtime caches are managed by deploy as their consumers appear.
 	if c.h.RunLiveContext(ctx, "network", "edge", "add", "--nat-mode", "single").ExitCode != 0 {
@@ -203,34 +214,19 @@ func (c *sharedWorkloadProject) row(ctx context.Context, spec workloadMatrixSpec
 	c.h.t.Setenv(EnvE2EAWSWorkloadEvidence, dir)
 	c.rowStarted = time.Now().UTC()
 	cfg := c.configs[spec.Row.ID]
-	p, _, err := c.read()
-	if err != nil {
-		return "BLOCKED", err
+	p, st, err := c.read()
+	if err != nil || c.verifyImages(p, st) != nil {
+		return "BLOCKED", fmt.Errorf("campaign images changed before serving")
 	}
-	if err := checkWorkloadZoneOfferings(ctx, c.runner, c.scope.Profile, c.scope.Region, spec.Row.InstanceType, p.Network.Foundation.ZoneCount); err != nil {
-		return "BLOCKED", err
+	var image plan.Image
+	for _, img := range p.Images {
+		if c.ready[img.ID].row == spec.Row.ID {
+			image = img
+		}
 	}
-	if c.h.RunLiveContext(ctx, campaignImageArgs(spec)...).ExitCode != 0 {
-		return "BLOCKED", fmt.Errorf("resolve pinned campaign image")
+	if image.ID == "" {
+		return "BLOCKED", fmt.Errorf("no approved image for service")
 	}
-	p, s, err := c.read()
-	if err != nil || len(p.Images) != 1 || len(s.Images) != 0 || len(p.Services)+len(p.Keys)+len(p.Endpoints) != 0 {
-		return "BLOCKED", fmt.Errorf("unexpected plan after image selection")
-	}
-	image := p.Images[0]
-	if err := validateWorkloadImage(spec, image); err != nil {
-		return "BLOCKED", err
-	}
-	if err := c.preflight(ctx, cfg); err != nil {
-		return "BLOCKED", err
-	}
-	pin := spec.Row.Model + ":" + spec.Revision
-	if id, ok := c.models[pin]; ok && id != image.ModelID {
-		return "BLOCKED", fmt.Errorf("matching weights were not reused")
-	}
-	c.models[pin] = image.ModelID
-	c.cacheRepository = pullthrough.ECRRepositoryFromUpstream(c.project.ProjectID, image.Resolved.Runtime.UpstreamImageRef)
-	c.runtimeDigest = spec.RuntimeDigest
 	results, err := c.executeRow(ctx, spec, c.budget, cfg, dir, image, false, c)
 	return campaignRowOutcome(results, err)
 }

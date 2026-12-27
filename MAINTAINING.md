@@ -146,9 +146,11 @@ tracking issue or previous run grants no authorization.
    Run the lifecycle regression in its own disposable project. For compatibility, approve an
    ordered set of rows, a single budget and a fresh project for the
    [shared campaign](test/qualification/runbook.md#shared-compatibility-campaign).
-3. Run one configuration at a time. [Capture results](test/qualification/runbook.md#execute-and-capture)
-   for each row. Recheck the shared network, retained model pins, runtime cache and absence of
-   workload resources before continuing. The isolated test remains available for clean-room reruns.
+3. Approve one or two image workers and any shared CPU staging. Build the images in batches
+   within the GPU and vCPU ceilings. Deploy and test one service at a time.
+   [Capture results](test/qualification/runbook.md#execute-and-capture)
+   and timings for each batch and row. Verify the shared network, model pins, runtime cache and
+   exact remaining images after each reset. Keep isolated runs available for reproduction.
 4. [Verify final cleanup](test/qualification/runbook.md#cleanup-and-disposition) for each project.
    A failed prerequisite blocks the group. Record unattempted rows as `NOT RUN`. Unverified
    teardown leaves the campaign open.

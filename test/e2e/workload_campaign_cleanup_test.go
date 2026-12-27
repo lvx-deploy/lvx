@@ -86,6 +86,10 @@ func (c *sharedWorkloadProject) verifyBaseline(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
+	if err := c.verifyImages(p, s); err != nil {
+		return err
+	}
+	p.Images, s.Images = nil, nil
 	b, err := inspectCampaignBaseline(p, s, c.models, c.baseline)
 	if err != nil {
 		return err
@@ -151,11 +155,11 @@ func (c *sharedWorkloadProject) reset(ctx context.Context, imageID string, image
 	if err != nil {
 		return err
 	}
-	if len(s.Images) != 1 || s.Images[0].ID != imageID || len(s.Services) != 1 || s.Services[0].ID != service.ServiceID || len(s.Endpoints) != 1 || s.Endpoints[0].ID != service.EndpointID || len(s.Keys) != 1 || s.Keys[0].ID != service.KeyID {
+	if c.verifyImages(p, s) != nil || c.ready[imageID].identity.ImageID != imageID || len(s.Services) != 1 || s.Services[0].ID != service.ServiceID || len(s.Endpoints) != 1 || s.Endpoints[0].ID != service.EndpointID || len(s.Keys) != 1 || s.Keys[0].ID != service.KeyID {
 		return fmt.Errorf("deployed workload identity changed")
 	}
 	if image.ImageID != imageID || image.AMI == "" || len(image.SnapshotIDs) == 0 || service.ASGName == "" || service.TargetGroupARN == "" || s.ActiveDeployment != nil ||
-		len(p.Images) != 1 || p.Images[0].ID != imageID || len(p.Services) != 1 || p.Services[0].ID != service.ServiceID || p.Services[0].ImageID != imageID ||
+		len(p.Services) != 1 || p.Services[0].ID != service.ServiceID || p.Services[0].ImageID != imageID ||
 		len(p.Endpoints) != 1 || p.Endpoints[0].ID != service.EndpointID || len(p.Keys) != 1 || p.Keys[0].ID != service.KeyID || validateLiveComponentID(common.ComponentKindImage, imageID) != nil {
 		return fmt.Errorf("row identity incomplete, require final project cleanup")
 	}
@@ -165,6 +169,7 @@ func (c *sharedWorkloadProject) reset(ctx context.Context, imageID string, image
 	if c.h.RunLiveContextAttached(ctx, "deploy", "--yes", "--wait-services").ExitCode != 0 {
 		return fmt.Errorf("remove workload")
 	}
+	delete(c.ready, imageID)
 	wait, cancel := context.WithTimeout(ctx, 10*time.Minute)
 	defer cancel()
 	for {
@@ -195,7 +200,7 @@ func (c *sharedWorkloadProject) rowAbsent(ctx context.Context, image concurrentI
 		return false, err
 	}
 	inv, err := queryConcurrentImageCloudInventory(ctx, c.runner, c.scope, image.SnapshotIDs)
-	if err != nil || len(inv.AMIs)+len(inv.ActiveWorkers)+len(inv.Snapshots) > 0 {
+	if err != nil || len(inv.ActiveWorkers)+len(inv.Snapshots) > 0 || !c.matchArtifacts(inv.AMIs, false) {
 		return false, err
 	}
 	tag := "Name=tag:" + awstags.KeyProjectID + ",Values=" + c.scope.ProjectID
@@ -210,7 +215,11 @@ func (c *sharedWorkloadProject) rowAbsent(ctx context.Context, image concurrentI
 		if err != nil {
 			return false, err
 		}
-		if args[0] == "secretsmanager" {
+		if args[1] == "describe-snapshots" {
+			if !c.matchArtifacts(items, true) {
+				return false, nil
+			}
+		} else if args[0] == "secretsmanager" {
 			if service.KeySecretARN == "" || slices.Contains(items, service.KeySecretARN) {
 				return false, nil
 			}
@@ -257,4 +266,21 @@ func (c *sharedWorkloadProject) verifyFinalInventory(ctx context.Context) error 
 		}
 	}
 	return nil
+}
+
+// Require exact sets. A second approved image may remain after the first
+// service is removed, but an unknown or missing artifact blocks the next row.
+func (c *sharedWorkloadProject) matchArtifacts(actual []string, snapshots bool) bool {
+	var want []string
+	for _, b := range c.ready {
+		if snapshots {
+			want = append(want, b.identity.SnapshotIDs...)
+		} else {
+			want = append(want, b.identity.AMI)
+		}
+	}
+	slices.Sort(want)
+	actual = slices.Clone(actual)
+	slices.Sort(actual)
+	return slices.Equal(want, actual) && len(slices.Compact(want)) == len(actual)
 }

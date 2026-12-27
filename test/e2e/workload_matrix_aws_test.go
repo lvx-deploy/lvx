@@ -48,7 +48,7 @@ func TestWorkloadMatrixAWS(t *testing.T) {
 
 func runWorkloadScenario(t *testing.T, recovery bool) {
 	t.Helper()
-	if os.Getenv(envRunCampaign) != "" || os.Getenv(envCampaignRows) != "" {
+	if os.Getenv(envRunCampaign) != "" || os.Getenv(envCampaignRows) != "" || os.Getenv(envBuildConcurrency) != "" {
 		t.Fatal("isolated workloads cannot run with campaign controls")
 	}
 	spec, budget, err := loadWorkloadRunConfig(os.Getenv)
@@ -277,11 +277,22 @@ func (run workloadRun) executeRow(workCtx context.Context, spec workloadMatrixSp
 			if err != nil {
 				return fmt.Errorf("read service graph")
 			}
+			if shared != nil {
+				st, readErr := repo.ReadState()
+				if readErr != nil || shared.verifyImages(p, st) != nil {
+					return fmt.Errorf("image inventory changed before service deployment")
+				}
+				p.Images = []plan.Image{image}
+			}
 			scenario, err = validateWorkloadServiceGraph(image.ID, spec.Row.InstanceType, keyRate, p)
 			if err != nil {
 				return err
 			}
-			_, err = runLiveScenarioPreflight(ctx, preflight, liveScenarioPreflightDeps{Process: runner, RunCandidate: liveCandidatePreflightRunner(h)})
+			if shared != nil {
+				err = shared.preflight(ctx, preflight)
+			} else {
+				_, err = runLiveScenarioPreflight(ctx, preflight, liveScenarioPreflightDeps{Process: runner, RunCandidate: liveCandidatePreflightRunner(h)})
+			}
 			if err != nil {
 				return err
 			}
@@ -566,7 +577,10 @@ func (run workloadRun) executeRow(workCtx context.Context, spec workloadMatrixSp
 		overlapEvidence = workloadOverlapEvidence{State: "not-applicable"}
 	}
 	if shared != nil {
-		provision = slices.DeleteFunc(provision, func(step workloadStep) bool { return step.Name == "network edge" })
+		imageIdentity = shared.ready[image.ID].identity
+		provision = slices.DeleteFunc(provision, func(step workloadStep) bool {
+			return step.Name == "network edge" || step.Name == "image build and resume"
+		})
 		checks = compatibilityChecks(checks)
 	}
 	var evidenceErr error

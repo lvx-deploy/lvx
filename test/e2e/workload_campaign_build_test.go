@@ -1,0 +1,246 @@
+// Copyright 2026 Lucas Verdante
+//
+// Licensed under the Apache License, Version 2.0 (the "License");
+// you may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
+//
+//     http://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
+
+package e2e
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"maps"
+	"os"
+	"path/filepath"
+	"slices"
+	"strings"
+	"time"
+
+	"lvx-deploy/internal/deploy/providers/aws/pullthrough"
+	"lvx-deploy/internal/types/common"
+	"lvx-deploy/internal/types/plan"
+	"lvx-deploy/internal/types/state"
+)
+
+type campaignImage struct {
+	row      string
+	image    plan.Image
+	identity concurrentImageIdentity
+}
+
+func campaignPin(s workloadMatrixSpec) string { return s.Row.Model + ":" + s.Revision }
+
+// Preserve the reviewed order. Re-read regional headroom between batches and
+// again in strict preflight after the CLI resolves the pending image plans.
+func nextCampaignBatch(rows []workloadMatrixSpec, capacity liveGVTUsage, concurrency, ceiling int) ([]workloadMatrixSpec, error) {
+	if concurrency < 1 || concurrency > 2 || len(rows) == 0 {
+		return nil, fmt.Errorf("invalid campaign build selection")
+	}
+	n := 0
+	demand := map[string]int{}
+	for _, s := range rows {
+		if n == concurrency {
+			break
+		}
+		typ := s.Row.InstanceType
+		if capacity.vcpus[typ] <= 0 || capacity.vcpus[typ]*s.MaxGPUInstances > s.MaxGVTvCPUs {
+			return nil, fmt.Errorf("unverified worker size for %s", s.Row.ID)
+		}
+		demand[typ]++
+		if err := capacity.check(demand, ceiling); err != nil {
+			if n == 0 {
+				return nil, err
+			}
+			break
+		}
+		n++
+	}
+	return rows[:n], nil
+}
+
+func (c *sharedWorkloadProject) build(ctx context.Context, rows []workloadMatrixSpec, measure measureBuildPhase) error {
+	for len(rows) > 0 {
+		if err := c.budget.check(time.Now()); err != nil {
+			return err
+		}
+		types := map[string]int{}
+		for _, s := range rows[:min(c.concurrency, len(rows))] {
+			types[s.Row.InstanceType]++
+		}
+		capacity, err := liveGVTCapacity(ctx, c.runner, c.project, types)
+		if err != nil {
+			return err
+		}
+		batch, err := nextCampaignBatch(rows, capacity, c.concurrency, c.ceiling)
+		if err != nil {
+			return err
+		}
+		ids := make([]string, len(batch))
+		for i, s := range batch {
+			ids[i] = s.Row.ID
+		}
+		dir := filepath.Join(c.dir, "build-"+strings.Join(ids, "-"))
+		if err := os.Mkdir(dir, 0700); err != nil {
+			return err
+		}
+		c.h.t.Setenv(EnvE2EAWSWorkloadEvidence, dir)
+		since := time.Now().UTC()
+		// Two first-time consumers must never race to populate the same S3 prefix.
+		// Distinct pins are staged concurrently by their respective GPU workers.
+		if needsSharedStage(batch, c.models) {
+			err = measure("shared model staging", ids, func() error { return c.stage(ctx, batch[0]) })
+		}
+		if err == nil {
+			err = measure("image build and resume", ids, func() error { return c.buildBatch(ctx, batch) })
+		}
+		capture, cancel := context.WithTimeout(ctx, time.Minute)
+		captureErr := captureWorkloadEvidence(capture, c.runner, c.scope, c.project.Dir, dir, 1, "campaign build batch", "", since, nil, err)
+		cancel()
+		if err != nil || captureErr != nil {
+			return errors.Join(err, captureErr)
+		}
+		rows = rows[len(batch):]
+	}
+	return nil
+}
+
+func needsSharedStage(batch []workloadMatrixSpec, models map[string]string) bool {
+	return len(batch) == 2 && campaignPin(batch[0]) == campaignPin(batch[1]) && models[campaignPin(batch[0])] == ""
+}
+
+func (c *sharedWorkloadProject) stage(ctx context.Context, spec workloadMatrixSpec) error {
+	pin := campaignPin(spec)
+	if c.h.RunLiveContext(ctx, "model", "add", pin, "--name", "qual-"+spec.Row.ID, "--yes").ExitCode != 0 {
+		return fmt.Errorf("plan shared model")
+	}
+	p, st, err := c.read()
+	if err != nil || len(p.Models) != len(c.models)+1 || len(st.Models) != len(c.models) {
+		return fmt.Errorf("unexpected shared staging plan")
+	}
+	var id string
+	for _, m := range p.Models {
+		if m.OnDeploy == "" {
+			continue
+		}
+		if id != "" || m.OnDeploy != common.ActionCreate || m.Resolved == nil || m.Resolved.Source.HFRepoID()+":"+m.Resolved.Source.HFRevision() != pin || validateLiveComponentID(common.ComponentKindModel, m.ID) != nil {
+			return fmt.Errorf("unexpected model staging intent")
+		}
+		id = m.ID
+	}
+	if id == "" {
+		return fmt.Errorf("shared model missing from plan")
+	}
+	if err := c.verifyImages(p, st); err != nil {
+		return err
+	}
+	cfg := c.base
+	cfg.RequireStagingQuota = true
+	if err := c.preflight(ctx, cfg); err != nil {
+		return err
+	}
+	if c.h.RunLiveContextAttached(ctx, "deploy", "--yes", "--wait-services").ExitCode != 0 {
+		return fmt.Errorf("stage shared weights")
+	}
+	c.models[pin] = id
+	return c.verifyBaseline(ctx)
+}
+
+func (c *sharedWorkloadProject) buildBatch(ctx context.Context, batch []workloadMatrixSpec) error {
+	ctx, cancel := context.WithTimeout(ctx, 180*time.Minute)
+	defer cancel()
+	cfg := c.base
+	cfg.MaxGPUInstances, cfg.MaxGVTvCPUs = len(batch), c.ceiling
+	cfg.BuildTypes = map[string]string{}
+	images := make([]plan.Image, 0, len(batch))
+	for i, spec := range batch {
+		p, _, err := c.read()
+		if err != nil {
+			return err
+		}
+		if err := checkWorkloadZoneOfferings(ctx, c.runner, c.scope.Profile, c.scope.Region, spec.Row.InstanceType, p.Network.Foundation.ZoneCount); err != nil {
+			return err
+		}
+		if c.h.RunLiveContext(ctx, campaignImageArgs(spec)...).ExitCode != 0 {
+			return fmt.Errorf("plan pinned image for %s", spec.Row.ID)
+		}
+		p, st, err := c.read()
+		if err != nil || len(p.Images) != len(c.ready)+i+1 || len(st.Images) != len(c.ready) || len(p.Services)+len(p.Endpoints)+len(p.Keys) != 0 {
+			return fmt.Errorf("unexpected campaign image plan")
+		}
+		var image plan.Image
+		for _, img := range p.Images {
+			if img.Name == "qual-"+spec.Row.ID {
+				image = img
+			}
+		}
+		if err := validateWorkloadImage(spec, image); err != nil {
+			return err
+		}
+		if validateLiveComponentID(common.ComponentKindImage, image.ID) != nil || validateLiveComponentID(common.ComponentKindModel, image.ModelID) != nil {
+			return fmt.Errorf("invalid image or model ID")
+		}
+		pin := campaignPin(spec)
+		if id := c.models[pin]; id != "" && id != image.ModelID {
+			return fmt.Errorf("matching weights were not reused")
+		}
+		c.models[pin] = image.ModelID
+		c.cacheRepository = pullthrough.ECRRepositoryFromUpstream(c.project.ProjectID, image.Resolved.Runtime.UpstreamImageRef)
+		c.runtimeDigest = spec.RuntimeDigest
+		cfg.BuildTypes[image.ID] = spec.Row.InstanceType
+		images = append(images, image)
+	}
+	if err := c.preflight(ctx, cfg); err != nil {
+		return err
+	}
+	identities, err := runWorkloadImageBatch(ctx, c.h, c.repo, images, true)
+	if err != nil {
+		return err
+	}
+	if err := verifyWorkloadSidecar(ctx, c.runner, c.scope, c.repo, c.sidecarHash, c.h.t.TempDir()); err != nil {
+		return err
+	}
+	for i, id := range identities {
+		if err := waitForWorkloadWorkerTermination(ctx, c.runner, c.scope, id.WorkerInstance, 10*time.Second); err != nil {
+			return err
+		}
+		c.ready[id.ImageID] = campaignImage{batch[i].Row.ID, images[i], id}
+	}
+	return c.verifyBaseline(ctx)
+}
+
+// A retained image is allowed only when both the plan and observed artifacts
+// still match the build. Never filter unverified siblings out of a service plan.
+func (c *sharedWorkloadProject) verifyImages(p plan.Project, st state.Project) error {
+	if len(p.Images) != len(c.ready) || len(st.Images) != len(c.ready) {
+		return fmt.Errorf("unexpected campaign image count")
+	}
+	seen := map[string]bool{}
+	for _, img := range p.Images {
+		b, ok := c.ready[img.ID]
+		if !ok || seen[img.ID] || img.OnDeploy != "" || img.ModelID != b.image.ModelID || img.InstanceType != b.image.InstanceType ||
+			img.Resolved == nil || b.image.Resolved == nil || img.Resolved.Fingerprint != b.image.Resolved.Fingerprint ||
+			img.Resolved.Runtime.Digest != b.image.Resolved.Runtime.Digest || !maps.Equal(img.Inference.RuntimeArgs, b.image.Inference.RuntimeArgs) {
+			return fmt.Errorf("retained image plan drift")
+		}
+		seen[img.ID] = true
+		for _, si := range st.Images {
+			if si.ID == img.ID && (si.ModelID != img.ModelID || si.InstanceType != img.InstanceType) {
+				return fmt.Errorf("retained image hardware or model changed")
+			}
+		}
+		obs := observeLiveImage(st, img.ID)
+		if !obs.Succeeded() || obs.AMI != b.identity.AMI || !slices.Equal(obs.SnapshotIDs, b.identity.SnapshotIDs) {
+			return fmt.Errorf("retained AMI or snapshot changed")
+		}
+	}
+	return nil
+}

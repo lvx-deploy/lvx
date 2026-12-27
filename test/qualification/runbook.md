@@ -94,7 +94,7 @@ Use a unique bootstrapped project exactly one directory below `.lvx-deploy/live/
   retries the download.
 - **Shared campaign.** Prepare credentials only. Follow the [campaign steps](#shared-compatibility-campaign)
   below. Do not launch isolated tests against this project. The campaign owns the network,
-  sequential workloads and final teardown.
+  bounded image builds, sequential service tests and final teardown.
 
 Check the planned image against the campaign row, including `max_model_len` and `max_num_seqs`.
 Supply a nonzero sequence limit explicitly if the selected build has no matching automatic fix. For
@@ -189,7 +189,7 @@ scenarios owns a disposable project through teardown and inventory.
 
 ### Shared compatibility campaign
 
-Use [TestWorkloadCampaignAWS](../e2e/workload_campaign_aws_test.go) for a single approved batch
+Use [TestWorkloadCampaignAWS](../e2e/workload_campaign_aws_test.go) for one approved group
 of representative rows. The isolated lifecycle regression owns the disruptive checks listed in
 [qualification modes](policy.md#qualification-modes). Record the regression revision and decision
 on any earlier evidence before counting the campaign toward promotion.
@@ -197,11 +197,14 @@ on any earlier evidence before counting the campaign toward promotion.
 1. Freeze the clean commit and tracked manifest. Review their hashes, ordered row IDs, all model
    and runtime pins, GPU offerings in the planned zones, quotas, model access and session lifetime.
    Approve a temporary public HTTP endpoint per row, fresh keys and synthetic traffic.
-2. Price the **whole batch**. Include bootstrap, network uptime between rows, retained weights
-   and caches, image builds, two-instance overlap, temporary load generators, retries and cleanup.
+2. Price the **whole campaign**. Include bootstrap, network uptime between rows, retained weights
+   and caches, CPU staging, simultaneous GPU workers, retained AMIs and snapshots, two-instance
+   overlap, temporary load generators, retries and cleanup. Approve the build concurrency and
+   the [CPU staging worker](../../docs/03-guides/staging-and-image-build.md#choose-a-staging-worker)
+   when two workers need the same new checkpoint. Check both Standard and G/VT quotas.
    Use one set of the workload budget variables above. Require a finite USD ceiling. Start the
    clock before bootstrap. The work window includes row resets. Reserve separate time and money
-   for the final teardown. Split the batch if it cannot fit the approved window.
+   for the final teardown. Split the campaign if it cannot fit the approved window.
 3. Initialize and bootstrap one disposable project. Configure Docker Hub and any required Hugging
    Face credentials. Leave the edge, models, images, services, endpoints and keys unplanned.
    Supply the project, account, region, profile, live opt-in and credential settings above. Use
@@ -218,6 +221,7 @@ on any earlier evidence before counting the campaign toward promotion.
 | `LVX_E2E_AWS_CAMPAIGN_MANIFEST_SHA256` | Reviewed SHA-256 of the tracked manifest |
 | `LVX_E2E_AWS_WORKLOAD_MANIFEST` | Explicit filename, for example `vllm-0.36.0.json` |
 | `LVX_E2E_AWS_WORKLOAD_ROWS` | Ordered distinct IDs, for example `general-g5,general-g6` |
+| `LVX_E2E_AWS_BUILD_CONCURRENCY` | Required. Set `1` for serial builds or `2` for up to two workers |
 | `LVX_E2E_AWS_MAX_GPU_INSTANCES` | Highest approved row maximum, two for this pair |
 | `LVX_E2E_AWS_MAX_GVT_VCPUS` | Highest approved row maximum, 16 for this pair |
 
@@ -235,24 +239,43 @@ python3 scripts/qualification-env.py --dockerhub -- go test ./test/e2e \
   -run '^TestWorkloadCampaignAWS$' -count=1 -v -timeout "$QUALIFICATION_TEST_TIMEOUT"
 ```
 
-**What stays between rows.** The runner deploys the foundation and single-NAT edge once. Storage
-and the runtime cache can appear on first use. It retains only approved, ready model revisions
-and reuses matching weights. Each row gets a fresh image, service, endpoint and key. The runner
-removes the image and dependents, verifies cloud absence and requires an unchanged shared
-network, a clean audit, a no-op plan, healthy storage and the pinned ECR digest.
+**Build order.** The runner deploys the foundation and single-NAT edge once. It takes the next
+one or two images in the approved order. Before each batch it checks regional usage and EC2
+instance metadata. If only the first worker fits, it builds that image alone. If the first
+cannot fit, the campaign stops. Strict preflight checks the exact image IDs, types and combined
+demand again before launch. If the batch no longer fits, preflight blocks it.
 
-**What stops the campaign.** Failed setup blocks every row. Only a context-boundary or reasoning
-assertion failure can continue after all other checks and reset pass. The failed row stays failed.
-An uncertain model startup, quota or credential problem, privacy failure, missed deadline, evidence
-error or incomplete cleanup stops further work. The runner attempts one final project cascade
+With concurrency `2`, G5 and G6 need 4 + 8 = 12 G/VT vCPUs for their builds. The approved peak
+remains 16 because the G6 service test briefly uses two instances. A shared checkpoint is staged
+once with a CPU worker before both builds. Distinct checkpoints stage on their respective image
+workers in parallel. Later batches reuse ready weights only for the same repository and revision.
+Use one image deployment per batch. The runner detaches and resumes the same operation to
+verify worker identities. Never run competing deploys in the project.
+
+**Service order.** All builds must pass and their workers must terminate before serving starts.
+Deploy, measure and remove one service, endpoint and key at a time. The reset deletes that
+row's image and dependents. It checks the exact remaining AMIs and snapshots, verifies the
+shared network, storage, model pins and cached runtime, and requires a clean audit and no-op plan.
+
+**What stops the campaign.** A setup, staging or build failure blocks every service test.
+Preserve the failed batch and mark unattempted service rows `NOT RUN`. After a context or
+reasoning assertion fails, continue only if the other checks and reset pass. Keep the failed
+result. Uncertain model startup, quota or credential problems, privacy failures, missed deadlines,
+evidence errors or incomplete cleanup stop further work. The runner attempts one final project cascade
 within the cleanup reserve. It checks for remaining project instances, NAT gateways, AMIs,
 volumes, snapshots and launch templates alongside the audit and scoped purge preview. If the
 process is interrupted, inspect the retained state and recover the original project before
 starting another approved batch.
 
-Review `campaign.json` for setup, row and teardown outcomes. Each row has its own private directory
-for results and measurements. A completed batch still requires [direct inventory and privacy
-review](#cleanup-and-disposition). Report unattempted rows as `NOT RUN`. For a restart, select
+Review private `campaign.json` for setup, build status, batch membership, service rows and
+teardown. `SetupMS`, `TeardownMS` and `ElapsedMS` report wall time in milliseconds. Setup begins
+after bootstrap and the initial handoff. Each batch directory holds build evidence. The batch
+duration includes concurrent downloads and the image watch. Count it once for the whole batch.
+Each service directory contains `results.json` with step timings, including deployment, checks
+and reset. Use the status to distinguish skipped steps from sub-millisecond work.
+
+A completed campaign still requires
+[direct inventory and privacy review](#cleanup-and-disposition). Report unattempted rows as `NOT RUN`. For a restart, select
 only the rows that still need work in a newly approved project. Never adopt an abandoned project.
 
 ### Inference catalog recovery
