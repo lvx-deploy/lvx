@@ -1,0 +1,13 @@
+[✓] Model demo added to lvx-plan.yaml
+
++ name: demo
++ id: mdl-test0001
++ on_deploy: CREATE
++ meta:
++   created_at: 0001-01-01T00:00:00Z
++ ref: org/demo
++ resolved: null
+
+Run `lvx plan` to review your planned changes
+
+Run `lvx deploy` to deploy those changes to your cloud

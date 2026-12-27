@@ -1,0 +1,13 @@
+[✓] Key api marked for rotation in lvx-plan.yaml
+
+  name: api
+  id: key-test0001
++ on_deploy: ROTATE
+  meta:
+    created_at: 0001-01-01T00:00:00Z
+  endpoint_id: ept-test0001
+  rate_limit_per_min: 100
+
+Run `lvx plan` to review your planned changes
+
+Run `lvx deploy` to deploy those changes to your cloud

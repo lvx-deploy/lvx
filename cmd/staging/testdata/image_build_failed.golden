@@ -1,0 +1,26 @@
+Model Staging
+
+  No models
+  Worker:  none
+
+Image Build
+
+  recovery-trial         FAILED        img-xvftw3r3
+
+  [✗] Mamba cache allocation failure
+      vLLM requested 256 sequences but had only 241 Mamba cache blocks.
+
+  Suggested fix
+
+      Reduce the maximum sequence count
+      lvx image edit img-xvftw3r3 --runtime-arg max-num-seqs=128
+
+      This may reduce throughput.
+
+  After making changes, review lvx plan and retry with lvx deploy.
+
+  <!> Retrying can incur additional GPU charges.
+
+  CloudWatch logs: <attempt link>
+
+  Run `lvx staging -v` for captured diagnostics

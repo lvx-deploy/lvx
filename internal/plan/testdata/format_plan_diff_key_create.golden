@@ -1,0 +1,6 @@
+  Create key
+
+  + name: api-key
+  + id: key-test0001
+  + endpoint_id: ept-test0001
+  + rate_limit_per_min: 100

@@ -1,0 +1,20 @@
+[✓] Docker Hub username demo added to lvx-plan.yaml
+
+  credentials:
+-   docker_hub: {}
++   docker_hub:
++     on_deploy: CREATE
++     username: demo
+    hugging_face: {}
+
+<!> DOCKER_HUB_TOKEN environment variable not set
+
+    Run the following command to set the environment variable before next deployment so the credential can be stored in AWS Secrets Manager (secrets are never stored in the plan or state files):
+
+      export DOCKER_HUB_TOKEN=<your-dockerhub-pat>
+
+Second follow-up block
+
+Run `lvx plan` to review your planned changes
+
+Run `lvx deploy` to deploy those changes to your cloud

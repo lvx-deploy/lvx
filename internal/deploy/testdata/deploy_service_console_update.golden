@@ -1,0 +1,4 @@
+Updating Service: api (srv-1)
+
+[✓] Service api updated                      0s
+  Service in AWS: https://us-west-2.console.aws.amazon.com/ec2/home?region=us-west-2#AutoScalingGroupDetails:id=actual-fleet;view=details

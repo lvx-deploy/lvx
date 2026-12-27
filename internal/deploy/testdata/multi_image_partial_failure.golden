@@ -1,0 +1,19 @@
+Building Images
+
+12:10:00  [✓] Completed image build: alpha (img-alpha)  0s
+12:10:00  [✗] Image build failed for beta (img-beta): inference container exited before becoming healthy
+
+0s elapsed
+
+(ℹ) Press [enter] to continue without waiting for the build; re-run `lvx deploy` to resume watching progress
+
+[✗] Some image build tasks failed
+  Deployment stopped before creating services that require the failed images.
+
+beta (img-beta)
+
+  Next steps
+
+      Check the build logs to identify the cause before retrying.
+
+Run `lvx staging` for details

@@ -1,0 +1,8 @@
+<!> Deployment already in progress
+
+  Image build: tiny (img-1)
+
+Finish or cancel in-flight work, then run `lvx deploy` again for new plan changes.
+
+Use `lvx plan` to review queued changes; `lvx staging cancel` to stop workers.
+`--yes` does not bypass this guard.

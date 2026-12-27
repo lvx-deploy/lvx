@@ -1,0 +1,7 @@
+  Delete Hugging Face credential
+
+    credentials:
+      docker_hub: {}
+  -   hugging_face:
+  -     enabled: true
+  +   hugging_face: {}

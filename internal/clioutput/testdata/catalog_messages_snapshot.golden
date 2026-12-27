@@ -1,0 +1,404 @@
+[✗] …
+    Use credentials for the bootstrapped account or initialize a new project
+---
+[✗] …
+    If this project uses team access control, your AWS SSO permission set must match the project's operator role
+---
+[✗] …
+    Cloud bootstrap needs CloudFormation and IAM permissions to create LVX Deploy IAM roles
+---
+[✗] AWS root user credentials cannot be used with LVX Deploy
+    Create an IAM user or role and configure its credentials instead
+---
+[✗] ID is required
+---
+[✗] LVX Deploy cannot evaluate the requested inference action for …
+---
+[✗] … uses incompatible image-build instance: …
+    Choose an x86_64 instance with exactly one NVIDIA GPU for the image build worker
+---
+[✗] … has no Hugging Face pipeline metadata, so LVX Deploy cannot confirm that it is a text-generation model
+    Confirm that this is a text-generation model compatible with vLLM, then explicitly select --runtime vllm to continue
+---
+[✗] … resolves to Hugging Face pipeline …; inference images require text-generation.
+    Choose a model whose pipeline_tag is text-generation; changing the runtime cannot enable this pipeline
+---
+[✗] … uses runtime …, which LVX Deploy cannot deploy
+    Choose vLLM to serve a compatible Hugging Face text-generation model
+---
+[✗] … uses incompatible service instance: …
+    Choose an x86_64 instance with exactly one NVIDIA GPU and an architecture matching the image
+---
+[✗] Cannot delete the network while %!d(string=…) deployed service(s) exist
+    Delete services first
+---
+[✗] Cannot delete network edge while %!d(string=…) active service(s) exist
+    Delete or stop services first
+---
+[✗] VPC CIDR cannot be changed after the network foundation is deployed
+    Delete the network foundation and add a new one to use a different CIDR (`lvx network foundation delete`, then `lvx network foundation add`)
+---
+[✗] Network foundation CIDR cannot be changed after deploy
+    Zone count may be increased with `lvx network foundation edit --zone-count N` (decrease not allowed)
+---
+[✗] Availability zone count can only be increased after the network is deployed
+    Removing AZs would orphan subnets and edge resources
+---
+[✗] The requested zone count must be greater than the number of AZs already deployed
+    Check `az_count` in lvx-state.yaml or run `lvx plan` after raising zone_count in the plan
+---
+[✗] No project found
+    Run `lvx project init` to create a new project
+---
+Run `lvx project prune` to delete all orphaned resources in … (Warning: do not use if you have multiple LVX Deploy projects in the same region)
+---
+Run `lvx project prune --component-id <component-id>` to delete orphaned resources for that specific component
+---
+Run `lvx deploy` to reconcile journal state with AWS (no changes are applied by audit)
+---
+…
+---
+The … is not planned for deletion
+---
+The … is no longer planned for deletion
+---
+Docker Hub credentials are not configured
+    Use `lvx credentials add dockerhub --… <username>` first
+---
+Docker Hub credentials are already configured
+    Use `lvx credentials edit dockerhub` to update the username
+    Use `lvx credentials refresh docker_hub` to store a new token
+---
+Docker Hub credentials are already planned for deletion
+    Run `lvx deploy` to remove the secret
+---
+Docker Hub credentials are not configured in the plan
+---
+Docker Hub credentials are planned for deletion
+    Run `lvx deploy` to remove them, or `lvx credentials add dockerhub` to configure them again
+---
+<!> … environment variable not set
+
+    Run the following command to set the environment variable before next deployment so the credential can be stored in AWS Secrets Manager (secrets are never stored in the plan or state files):
+
+      export …=…
+---
+Hugging Face credentials are already configured
+    Use `lvx credentials refresh huggingface` to store a new token
+    Use `lvx credentials delete huggingface` to remove them first
+---
+Hugging Face credentials are already planned for deletion
+    Run `lvx deploy` to remove the secret
+---
+Hugging Face credentials are not configured in the plan
+---
+… token refresh is already planned
+    Run `lvx deploy` to store the current … value in AWS Secrets Manager
+---
+… credentials are not in AWS yet
+    The next `lvx deploy` stores the token from …
+---
+DRY RUN: No changes were made
+---
+(ℹ) This preview uses lvx-plan.yaml and lvx-state.yaml only (no live AWS deploy audit).
+    A real deploy may add steps after cloud checks - for example network foundation repair. Authenticate with AWS to see the full plan.
+    Run `lvx preflight` before `lvx deploy` when you are ready to apply changes.
+---
+Endpoint … requires API key authentication by default
+    Create a key with `lvx key add …`, then run `lvx deploy`
+---
+<!> Endpoint …
+    Custom hostname configured: …
+    DNS records required for HTTPS will be provided during deployment
+---
+<!> Endpoint …
+    Custom hostnames are not supported yet
+    Omit --hostname to deploy over HTTP on the AWS load balancer URL
+---
+<!> Endpoint …
+    Point your hostname at the load balancer:
+    Type:  …
+    Name:  …
+    Value: …
+    Replace any conflicting exact record for this hostname; the exact CNAME takes precedence over wildcards
+    Then run `lvx deploy` again
+---
+<!> Endpoint …
+    Create this DNS record so ACM can validate domain ownership:
+    Type:  …
+    Name:  …
+    Value: …
+    Then run `lvx deploy` again
+---
+<!> Endpoint …
+    ACM has not issued the certificate for … yet
+    Confirm the validation CNAME exists, then run `lvx deploy` again
+---
+<!> Endpoint …
+    … does not yet resolve to the load balancer
+    Confirm the CNAME and remove conflicting records (including wildcards), then run `lvx deploy` again
+---
+<!> Endpoint …
+    This endpoint is using HTTP. Add a custom hostname to use HTTPS.
+---
+Deployment complete with pending actions
+---
+<!> Endpoint … will be reachable without an API key
+    Anyone who can reach the URL can use your model; not recommended for production
+    lvx-auth still applies a per-IP rate limit on public routes (override with --public-rate-limit on the endpoint)
+    Set --…=true and use --… (or `lvx key add`) if you want authenticated access
+---
+Endpoint … will route to the new service after `lvx deploy`
+    Deploy the target service until it is ACTIVE and healthy, then deploy again to move traffic
+    Verify the public URL, then scale down or delete the previous service when done
+---
+…
+---
+Deploy will build this image (model acquisition, runtime pull, and bake)…
+    Run `lvx plan` to review the full pipeline
+---
+Build logs in AWS CloudWatch: …
+---
+Image in AWS: …
+---
+Deploy will stage … before this image can build…
+    Run `lvx plan` to review the full pipeline
+---
+(ℹ) … uses a configuration that LVX Deploy cannot deploy; it is retained for inspection and cleanup
+    Rebuild, retry, and service rollout work for this component remains blocked
+---
+(ℹ) On next deploy, lvx-auth will reload the allowlist (SSM signal when available, otherwise within ~30s via poll). The previous API key will stop working once the sidecar reloads.
+---
+Network is already configured
+    Use `lvx network foundation edit` to update it
+---
+Network is already planned for deletion
+    Run `lvx deploy` to remove it
+---
+<!> The deployed network foundation (VPC, subnets, load balancer, and related resources) will be deleted on the next `lvx deploy`
+---
+<!> Active staging or build workers will be terminated when you run `lvx deploy` to delete the network
+---
+Network edge already added
+---
+Network edge already removed
+    Run `lvx deploy` to apply if not yet applied
+---
+Network edge NAT mode is already …
+---
+<!> Changing NAT mode updates egress routing on the next deploy.
+    Private-subnet egress may be briefly interrupted while NAT gateways and route tables are reconciled.
+---
+NAT mode is saved in the plan and will apply when you add edge and deploy
+---
+With nat mode single and multiple availability zones, private subnets in other AZs route egress through the NAT Gateway in the first AZ.
+---
+Network is not configured
+    Use `lvx network foundation add` first
+---
+Network is not configured in the plan
+---
+Network edge is enabled - the next `lvx deploy` also updates edge subnets and routing for the new zones
+---
+Run `lvx deploy` to apply these changes
+---
+Run `lvx deploy` to deploy those changes to your cloud
+---
+(ℹ) Plan Diff Summary lists %!d(string=…) models separately; Order of Operations runs them as one staging job
+---
+(ℹ) Order of Operations lists %!d(string=…) pending steps; Plan Diff Summary shows YAML for %!d(string=…) of them (steps without plan-shaped config, such as project storage, appear in the list only)
+---
+Run `lvx plan` to review your planned changes
+---
+The project is already planned for deletion in lvx-plan.yaml
+---
+Run `lvx deploy` to remove project-scoped resources (storage bucket, worker IAM, and security groups)
+---
+A project already exists in this folder: … (…)
+---
+(ℹ) Commit lvx-plan.yaml to source control to track planned changes
+---
+The project is not planned for deletion
+---
+The project is no longer planned for deletion
+---
+Some deletions are still in progress in AWS; run `lvx project audit` again in a few minutes to confirm cleanup
+---
+Run `lvx project prune --component-id …` to retry this prune
+---
+Run `lvx project prune` to retry this prune
+---
+Run `lvx project audit` to review remaining orphaned resources
+---
+Some resources (NAT gateways, load balancers, security groups) can take a few minutes to finish deleting in AWS
+---
+Service in AWS: …
+---
+(ℹ) …
+---
+[✓] Docker Hub username … added to lvx-plan.yaml
+---
+[✓] Docker Hub credentials removed from lvx-plan.yaml
+---
+[✓] Docker Hub username edited in lvx-plan.yaml
+---
+[✓] Docker Hub token refresh planned in lvx-plan.yaml
+---
+[✓] Docker Hub credentials restored in lvx-plan.yaml
+---
+[✓] Hugging Face authentication enabled in lvx-plan.yaml
+---
+[✓] Hugging Face authentication removed from lvx-plan.yaml
+---
+[✓] Hugging Face token refresh planned in lvx-plan.yaml
+---
+[✓] Hugging Face authentication restored in lvx-plan.yaml
+---
+[✓] New endpoint added to lvx-plan.yaml:
+---
+[✓] Endpoint … planned for deletion in lvx-plan.yaml
+---
+[✓] Endpoint … edited in lvx-plan.yaml:
+---
+[✓] Endpoint … deleted from lvx-plan.yaml
+---
+[✓] Endpoint … restored in lvx-plan.yaml
+---
+[✓] New image added to lvx-plan.yaml:
+---
+[✓] Image … planned for deletion in lvx-plan.yaml
+---
+[✓] Image … edited in lvx-plan.yaml:
+---
+[✓] Image … deleted from lvx-plan.yaml
+---
+[✓] Image … restored in lvx-plan.yaml
+---
+[✓] New key added to lvx-plan.yaml:
+---
+[✓] Key … planned for deletion in lvx-plan.yaml
+---
+[✓] Key … edited in lvx-plan.yaml:
+---
+[✓] Key … deleted from lvx-plan.yaml
+---
+[✓] Key … restored in lvx-plan.yaml
+---
+[✓] Key … planned for rotation in lvx-plan.yaml
+---
+[✓] New model added to lvx-plan.yaml:
+---
+[✓] Model … planned for deletion in lvx-plan.yaml
+---
+[✓] Model … edited in lvx-plan.yaml:
+---
+[✓] Model … deleted from lvx-plan.yaml
+---
+[✓] Model … restored in lvx-plan.yaml
+---
+[✓] Network foundation added to lvx-plan.yaml (CIDR …, %!d(string=…) zones)
+---
+[✓] Network planned for deletion in lvx-plan.yaml
+---
+[✓] Network configuration updated in lvx-plan.yaml
+---
+[✓] Network removed from lvx-plan.yaml
+---
+[✓] Network restored in lvx-plan.yaml
+---
+[✓] Project … (…) planned for deletion in lvx-plan.yaml
+---
+[✓] Project … (…) restored in lvx-plan.yaml
+---
+[✓] New runtime added to lvx-plan.yaml:
+---
+[✓] Runtime … planned for deletion in lvx-plan.yaml
+---
+[✓] Runtime … edited in lvx-plan.yaml:
+---
+[✓] Runtime … deleted from lvx-plan.yaml
+---
+[✓] Runtime … restored in lvx-plan.yaml
+---
+[✓] New service added to lvx-plan.yaml:
+---
+[✓] Service … planned for deletion in lvx-plan.yaml
+---
+[✓] Service … edited in lvx-plan.yaml:
+---
+[✓] Service … deleted from lvx-plan.yaml
+---
+[✓] Service … restored in lvx-plan.yaml
+---
+[✓] Project is already bootstrapped to AWS account …
+---
+[✓] Project bootstrapped to AWS account …
+    Region … recorded in lvx-state.yaml
+---
+[✓] … created
+---
+[✓] Project … (…) edited in lvx-plan.yaml
+---
+<!> Run `aws sso login --profile …` to login to AWS
+---
+<!> Load-test your scaling target with representative traffic.
+    The default of 1.0 is a starting point. Tune --concurrency-target for your model, GPU and traffic.
+    Scaling depends on one-minute metrics. GPU instances can take minutes to start.
+    https://lvxdeploy.com/docs/03-guides/service-autoscaling/#choose-and-validate-a-target
+---
+<!> Endpoint …
+    No hostname was provided
+    This endpoint will use the AWS load balancer URL over HTTP
+    Add --… <domain> to use a custom domain with HTTPS
+---
+<!> Resolved model repository size is …, which is larger than the ~… GiB of GPU memory available on ….
+
+    Repository size does not directly determine runtime GPU memory usage. If you encounter memory errors, consider an instance type with greater GPU capacity, such as ….
+---
+<!> Resolved model repository size is …, which is larger than the ~… GiB of GPU memory available on ….
+
+    Repository size does not directly determine runtime GPU memory usage. If you encounter memory errors, consider an instance type with greater GPU capacity.
+---
+<!> Estimated model weight size is …, which exceeds the ~… GiB of GPU memory available on ….
+
+    Consider an instance type with greater GPU capacity, such as ….
+    Estimated weight size does not include runtime memory overhead.
+---
+<!> Estimated model weight size is …, which exceeds the ~… GiB of GPU memory available on ….
+
+    Consider an instance type with greater GPU capacity.
+    Estimated weight size does not include runtime memory overhead.
+---
+<!> … has no Hugging Face pipeline metadata
+    Confirm that it is a text-generation model compatible with vLLM
+---
+… uses vLLM …. The recommended default is …
+    This selection is outside our current tested baseline
+---
+<!> This model uses a non-text-generation pipeline and cannot be used to create an inference image. Choose a text-generation model.
+---
+<!> Adding network edge recreates the load balancer.
+    The public URL will change unless you use a custom domain.
+    The next `lvx deploy` automatically rewires HTTP endpoints and custom-hostname HTTPS listener rules to the new edge; update client URLs for HTTP endpoints and confirm DNS for custom hostnames
+---
+<!> The load balancer and related edge resources will be removed on the next `lvx deploy`.
+    Load balancer charges stop; your VPC and subnets (network foundation) stay as they are.
+    Any public API URL(s) will stop working until you run `lvx network edge add` and deploy.
+---
+<!> This deploy recreates the network edge load balancer.
+    The public URL will change unless you use a custom domain.
+---
+<!> Decreasing zone count after network foundation has been deployed is not supported
+    To decrease zone count, delete and recreate the network foundation (`lvx network foundation delete`, then `lvx network foundation add`)
+    The next `lvx deploy` will add subnets and related routing; extra network resources may increase costs
+    More zones can help staging and build workers try other AZs; however, instance capacity is not guaranteed
+---
+<!> …
+---
+<!> Estimated model weight size is …, which exceeds the ~… GiB of GPU memory available on … (service fleet).
+
+    Estimated weight size does not include runtime memory overhead.
+---
+<!> Resolved model repository size is …, which is larger than the ~… GiB of GPU memory available on … (service fleet).
+
+    Repository size does not directly determine runtime GPU memory usage.

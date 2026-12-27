@@ -1,0 +1,23 @@
+#!/bin/sh
+set -e
+
+go_files=$(git diff --cached --name-only --diff-filter=ACM | grep '\.go$' || true)
+
+if [ -n "$go_files" ]; then
+  if ! command -v addlicense >/dev/null 2>&1; then
+    echo "pre-commit: addlicense not found, run: go install github.com/google/addlicense@latest"
+    exit 1
+  fi
+
+  if ! addlicense -check -l apache -c "Lucas Verdante" $go_files; then
+    echo ""
+    echo "pre-commit: missing license headers. Run:"
+    echo "  addlicense -l apache -c \"Lucas Verdante\" \$(find . -name '*.go' -not -path '*/vendor/*')"
+    exit 1
+  fi
+fi
+
+# A catalog-only commit has no Go files. Compare only what will be committed.
+if ! git diff --cached --quiet -- internal/catalog/inference-configs.yaml; then
+  go run ./scripts/catalog-revision bump
+fi

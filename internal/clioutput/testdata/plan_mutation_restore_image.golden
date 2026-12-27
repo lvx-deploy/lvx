@@ -1,0 +1,15 @@
+[✓] Image bundle (img-test0001) restored in lvx-plan.yaml
+
+  name: bundle
+  id: img-test0001
+- on_deploy: DELETE
+  meta:
+    created_at: 0001-01-01T00:00:00Z
+  model_id: mdl-test0001
+  instance_type: g5.xlarge
+
+The image is no longer planned for deletion
+
+Run `lvx plan` to review your planned changes
+
+Run `lvx deploy` to deploy those changes to your cloud

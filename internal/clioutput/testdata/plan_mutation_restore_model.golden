@@ -1,0 +1,15 @@
+[✓] Model weights (mdl-test0001) restored in lvx-plan.yaml
+
+  name: weights
+  id: mdl-test0001
+- on_deploy: DELETE
+  meta:
+    created_at: 0001-01-01T00:00:00Z
+  ref: org/weights
+  resolved: null
+
+The model is no longer planned for deletion
+
+Run `lvx plan` to review your planned changes
+
+Run `lvx deploy` to deploy those changes to your cloud

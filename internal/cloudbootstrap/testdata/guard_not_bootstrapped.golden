@@ -1,0 +1,5 @@
+This project is not bootstrapped to a cloud provider account yet.
+
+Run `lvx project bootstrap` to bind it to your cloud provider account before using cloud commands.
+
+Result: Cloud provider account not bootstrapped

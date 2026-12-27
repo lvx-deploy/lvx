@@ -1,0 +1,10 @@
+LVX Deploy Prune
+demo (prj-test) • AWS us-west-2 (123456789012)
+
+Orphaned Resources
+
+Scope: all orphaned resources
+
+[✓] No orphaned resources found to delete
+
+Result: CLEAN (0 orphans)

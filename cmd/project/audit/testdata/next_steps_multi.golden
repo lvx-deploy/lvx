@@ -1,0 +1,5 @@
+Next Steps
+
+Run `lvx project prune` to delete all orphaned resources in us-west-2 (Warning: do not use if you have multiple LVX Deploy projects in the same region)
+
+Run `lvx project prune --component-id <component-id>` to delete orphaned resources for that specific component

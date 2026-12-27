@@ -1,0 +1,15 @@
+[✓] Key team (key-test0001) restored in lvx-plan.yaml
+
+  name: team
+  id: key-test0001
+- on_deploy: DELETE
+  meta:
+    created_at: 0001-01-01T00:00:00Z
+  endpoint_id: ept-test0001
+  rate_limit_per_min: 60
+
+The key is no longer planned for deletion
+
+Run `lvx plan` to review your planned changes
+
+Run `lvx deploy` to deploy those changes to your cloud

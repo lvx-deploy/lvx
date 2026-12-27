@@ -1,0 +1,288 @@
+# Maintaining LVX Deploy
+
+Use this guide to manage the repository, decide which vLLM releases to recommend, and publish
+reviewed changes. For development setup, local checks, and pull request scope, see
+[CONTRIBUTING.md](CONTRIBUTING.md).
+
+- **Repository administration**
+  - [GitHub settings](#check-github-settings-and-workflows)
+  - [Security reports](#handle-a-security-report)
+- **Runtime qualification**
+  - [vLLM release review](#review-a-vllm-release)
+  - [AWS tests](#run-aws-qualification)
+  - [Default selection](#decide-whether-to-change-the-default)
+  - [New support](#expand-inference-support)
+- **Releases and publishing**
+  - [Community build fixes](#publish-community-build-fixes)
+  - [CLI release](#prepare-a-cli-release)
+  - [Website documentation](#publish-user-documentation)
+
+## Repository administration
+
+### Check GitHub settings and workflows
+
+Check these settings when setting up the repository or handing it over to another maintainer.
+
+- **Pull requests.** Verify that a pull request runs [go-test](.github/workflows/test.yml) and
+  [docs](.github/workflows/docs.yml) before requiring both checks in the default branch rules. Keep
+  live AWS tests disabled in pull request CI.
+- **Security.** Enable private vulnerability reporting and verify the
+  [reporting flow](SECURITY.md#report-a-vulnerability-privately).
+- **vLLM notifications.** Enable Actions and Issues. Set the repository variable
+  `LVX_VLLM_MAINTAINER` to a GitHub login or `org/team` without `@`. Follow the
+  [notification setup](test/qualification/runbook.md#enable-github-notifications) to preview issues
+  and enable email. Update the variable when ownership changes or remove it to pause the watcher.
+
+### Handle a security report
+
+Follow [SECURITY.md](SECURITY.md). If someone requests a security contact in a public issue, provide
+a private channel before asking for details. Keep the investigation and reproduction details
+private. Coordinate the fix and disclosure with the reporter.
+
+## Runtime qualification
+
+### Review a vLLM release
+
+#### Why we track vLLM releases
+
+vLLM
+[aims to release every two weeks](https://docs.vllm.ai/en/latest/contributing/release_process/).
+Users can select a new release with `--runtime vllm@latest` before we recommend it. Existing images
+keep their pinned version and digest.
+
+Aim to keep the recommended default close to the latest stable release. If LVX Deploy falls far
+behind without explaining why, users may wonder whether LVX Deploy is still maintained. Review each
+release and make the decision visible in its tracking issue.
+
+An upgrade can affect [version-specific serving settings](internal/catalog/inference-configs.yaml).
+For example, [Qwen3.5 9B failed to start on an L4](docs/03-guides/supported-inference.md#runtime)
+until we limited vLLM 0.34.0 to 128 active sequences. Changing only the default can leave a model
+without a required setting or cause the CLI to reject it before the build.
+
+#### From notification to local review
+
+The [GitHub Actions watcher](.github/workflows/vllm-releases.yml) checks daily for stable releases
+newer than the [recommended default](internal/catalog/runtimes.yaml). Once the container digest is
+available, it opens a tracking issue and mentions the
+[configured maintainer](#check-github-settings-and-workflows).
+
+To start the review in Codex, open the CLI checkout and enter this in **Codex chat**. Replace
+`0.36.0` with the version from the tracking issue.
+
+```text
+$qualify-vllm 0.36.0
+```
+
+This invokes the [repository skill](.agents/skills/qualify-vllm/SKILL.md) for local review and
+candidate preparation. Live AWS tests require separate approval. For other coding agents or manual
+commands, see the
+[qualification runbook](test/qualification/runbook.md#prepare-a-candidate-locally).
+
+Whichever method you use, check the following before deciding on live tests.
+
+1. Compare upstream changes since the recommended version. Look for fixes users require, new models,
+   and changes that could break a build or alter API responses. If you find a potential
+   vulnerability, [handle it privately](#handle-a-security-report).
+2. Verify that the campaign pins the requested version and that the offline checks ran.
+3. Compare the resolved digest with the issue and review the results for each model family.
+
+#### Decide whether to run live tests
+
+| Finding                                              | Next step                                                                                                             |
+| ---------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------- |
+| No relevant benefit for users                        | Explain why and when to reconsider. Close the issue as deferred and skip AWS testing.                                 |
+| The digest changed or an offline check failed        | Investigate, fix or defer the candidate, and rerun offline checks before spending money.                              |
+| A new model meets a user requirement                 | Define the proposed [support expansion](#expand-inference-support) before selecting tests.                            |
+| The upgrade looks worthwhile and offline checks pass | Select workloads using the [promotion policy](test/qualification/policy.md#runtime-promotions) and estimate the cost. |
+
+### Run AWS qualification
+
+**Live tests incur AWS charges.** Before any AWS work,
+[freeze the scope](test/qualification/runbook.md#freeze-the-scope) and obtain explicit authorization
+for the candidate, account, profile, region, resource limits, time, spending, and cleanup owner. A
+tracking issue or previous run grants no authorization.
+
+1. Check the [credential locator](test/qualification/runbook.md#qualification-credentials). Keep
+   credentials and project files private.
+2. Follow [configuration and preflight](test/qualification/runbook.md#configure-and-preflight).
+   Select the exact campaign filename and row. Use a fresh disposable project for each row.
+3. Run the [workload tests](test/e2e/workload_matrix_aws_test.go) for one model and instance
+   combination at a time. [Capture results](test/qualification/runbook.md#execute-and-capture) for
+   startup, authenticated inference, recovery, privacy, and teardown.
+4. [Verify cleanup](test/qualification/runbook.md#cleanup-and-disposition) before moving on.
+   Incomplete cleanup leaves the row open.
+5. Update the [qualification records](test/qualification/README.md) using the
+   [results template](test/qualification/result-template.md). Preserve failures, corrections, and
+   cleanup exceptions. Keep raw evidence outside the checkout.
+
+### Decide whether to change the default
+
+- **A required check failed, was blocked, or did not run.** Keep the current default. Record the
+  gap, resolve outstanding cleanup, and decide whether to retry or defer. If deferring, explain what
+  would prompt another review in the tracking issue.
+- **All required checks and cleanup passed.** Link the results in the issue and request separate
+  maintainer approval for the exact candidate. After approval, update the default, tests, CLI help,
+  and user guides together.
+
+### Expand inference support
+
+A runtime upgrade can make new workloads possible. Each change to the
+[public support contract](docs/03-guides/supported-inference.md) requires its own review. Follow the
+[support expansion policy](test/qualification/policy.md#support-expansion) for a new workload,
+hardware class, runtime, or API route. Record the approved scope and evidence. Add only successful
+combinations to [tested deployments](docs/05-references/tested-deployments.md) and keep website
+claims within that scope.
+
+## Releases and publishing
+
+### Publish Community build fixes
+
+The [update source](internal/inferencefix/community.go) is intentionally unset before launch. Until
+both the repository and public key are compiled into the CLI, image addition uses the bundled
+catalog and `lvx ic update` reports that updates are unavailable.
+
+#### Enable automatic catalog revisions
+
+Revision management works offline and independently of the public update source. The local hook and
+GitHub check are separate opt-ins. Neither signs or publishes a catalog.
+
+1. To enable the [tracked hook](scripts/hooks/pre-commit) in one checkout, first check for custom
+   hooks. Changing `core.hooksPath` redirects **all** hooks in this checkout. If you already use
+   other hooks, integrate the catalog command into your existing pre-commit hook instead. The
+   tracked hook retains the Go license check and requires `addlicense` for Go changes.
+
+   ```bash
+   git config --local core.hooksPath scripts/hooks
+   ```
+
+2. Once the first versioned catalog is on `main`, set the GitHub Actions repository variable
+   `LVX_CATALOG_REVISION_CHECK` to `true`. The
+   [read-only check](.github/workflows/catalog-revision.yml) compares a pull request's merge result
+   with its base and a push to `main` with the previous tip. Verify a pull request runs
+   `catalog-revision` before making it a required check.
+
+Stage the changes you intend to commit. The hook compares the staged `build_fixes` with `HEAD`.
+Adding, removing or changing a fix, including its automatic status, increments `catalog_revision`
+once. Comments, formatting and model-rule changes alone leave it unchanged. The hook updates only
+the revision line in the index and working copy. It preserves a higher revision, including when you
+retry a commit. Review the staged diff if the commit is interrupted.
+
+Without the hook, run these commands from the repository root after staging your edits.
+
+```bash
+go run ./scripts/catalog-revision bump
+go run ./scripts/catalog-revision check
+```
+
+If another branch used the same revision, reconcile both sets of fixes against the latest
+`origin/main` and stage the result. Keep at least the base revision, then run
+`go run ./scripts/catalog-revision bump origin/main` and
+`go run ./scripts/catalog-revision check origin/main`. The check rejects decreases and different
+fixes at the same revision. It accepts a larger increase across several commits.
+
+#### Set up the release channel once
+
+1. Choose the public GitHub repository. Protect a dedicated `community-v1` branch and restrict who
+   can publish to it. Clients request only `community-v1.yaml` from the root of that branch.
+2. On the signing machine, choose a private, backed-up directory **outside the checkout**. On Unix,
+   generate the Ed25519 key once with the command below. The tool creates a new owner-only seed file
+   and prints the public key assignment. Never commit, upload or paste the seed.
+
+   ```bash
+   go run ./scripts/community-catalog keygen "$HOME/.config/lvx-deploy/community-signing.key"
+   ```
+
+3. Set `CommunityRepository` to `OWNER/REPO` and `CommunityPublicKey` to the printed public key in
+   [the update source](internal/inferencefix/community.go). Review those values independently. Build
+   and distribute the CLI with this trust anchor. Changing either value requires another CLI
+   release.
+
+#### Prepare each update
+
+1. Review the fix and its evidence in [the catalog](internal/catalog/inference-configs.yaml). Pin
+   the model revision, runtime digest and failed build instance. Keep one change per fix. Require
+   explicit review for `automatic: true`. Hardware changes are always suggestions. Use the
+   [revision hook or manual command](#enable-automatic-catalog-revisions) before committing. To
+   revert a fix, publish the previous entries at a higher revision.
+2. Run the [offline checks](CONTRIBUTING.md#working-locally) on the reviewed commit. From that
+   checkout, sign a complete snapshot into a fresh directory outside the repository.
+
+   ```bash
+   output_dir=$(mktemp -d)
+   go run ./scripts/community-catalog sign "$HOME/.config/lvx-deploy/community-signing.key" "$output_dir/community-v1.yaml"
+   ```
+
+3. Review the output. The tool verifies it against the configured key and includes only build fixes,
+   the schema version and catalog revision. It never publishes. Copy the file byte for byte to the
+   protected branch and publish through the reviewed release process. Line-ending or formatting
+   changes invalidate the signature.
+4. With a configured CLI, run `lvx ic update` and inspect `lvx ic list` and `lvx ic show <id>`.
+   Confirm the revision and automatic or suggested status. The CLI rejects unknown model rules,
+   incompatible schemas, managed arguments and older revisions. Keep referenced model rules
+   compatible with the receiving binaries. Ship serving-policy changes with the CLI.
+
+### Prepare a CLI release
+
+#### Verify the candidate
+
+1. Choose the reviewed commit. Run the [offline checks](CONTRIBUTING.md#working-locally) and
+   [documentation checks](CONTRIBUTING.md#documentation). Review which qualification results apply
+   to this commit and record any required reruns or justified reuse.
+2. If the [IAM bootstrap template](internal/cloudbootstrap/template/aws-iam-bootstrap.yaml) changed,
+   run `go run ./scripts/check-bootstrap-version "$BASE_SHA"` with the branch's base commit.
+   Increase `BootstrapTemplateVersion` when existing stacks require new permissions, trust policies,
+   or parameters. A CLI release alone requires no template change.
+
+#### Tag and build the CLI
+
+Once approved, tag the reviewed commit with exactly one release tag of the form
+`vMAJOR.MINOR.PATCH`. The tag supplies the version. Ordinary builds report `0.0.0-dev`.
+
+From a clean checkout at that tag, run the [release build](scripts/build-release.sh).
+
+```bash
+./scripts/build-release.sh
+```
+
+Check the version, commit, build time, sidecar SHA-256, and native binary path under `dist/`. The
+script builds the CLI for the host platform and embeds Linux AMD64 `lvx-auth` from the same
+checkout. Use the script for each release host. Ordinary `go build` produces a development CLI that
+compiles the sidecar during deployment.
+
+Keep `THIRD_PARTY_NOTICES.txt` beside each native binary. The build collects licenses and notices
+for the CLI and its embedded sidecar and records the CLI's SHA-256 in the file. Review the notices
+when dependencies change. Include the matching notices and [project license](LICENSE) in each
+release archive.
+
+Before advertising a download, verify the
+[installation instructions](docs/04-advanced/build-from-source.md) and distribution channel. Test
+the installed binary outside the checkout with Go absent from `PATH`. During an authorized AWS
+qualification, verify that preflight passes for a pending image build and the staged sidecar matches
+the digest from the release script. Publishing the tag and distributing the binary are separate
+steps.
+
+### Publish user documentation
+
+#### Preview local changes
+
+Edit [the docs index](docs/index.md) and numbered folders under `docs/` in this repository. Keep
+maintainer procedures here and in the linked runbooks. Run the
+[documentation checks](CONTRIBUTING.md#documentation). For public guide changes, run the following
+from the sibling `lvxdeploy.com` checkout. Local sync includes uncommitted CLI edits.
+
+```bash
+pnpm docs:sync
+pnpm test
+pnpm build
+```
+
+#### Verify the published source
+
+1. Push the reviewed CLI commit, then set `ref` in the website's `docs-source.json` to its full
+   commit SHA. For the first public build, set `repository` to
+   `https://github.com/lvx-deploy/lvx.git` and `browserUrl` to `https://github.com/lvx-deploy/lvx`
+   in the same change.
+2. Run `pnpm test` and `pnpm build:release` in the website checkout to verify the pinned remote
+   source.
+3. Check the affected pages and sidebar before submitting the website change. Keep generated copies
+   out of the PR. Follow the website repository's README for access and deployment details.

@@ -1,0 +1,18 @@
+LVX Deploy Preflight
+lvx-test2 (prj-vzfwgjd7) • AWS us-west-2222
+
+[✗] FAIL AWS Region                 region "us-west-2222" is not a recognized AWS region
+
+Fixes
+
+1. AWS Region
+
+    provider.aws.region must be a real AWS region (for example us-west-2, eu-west-1).
+
+    Recommended fix:
+      Set provider.aws.region in lvx-plan.yaml  →  `lvx project edit --region us-west-2`
+
+    If this project is already bootstrapped, use the same region recorded in lvx-state.yaml,
+    or update the plan and run `lvx project bootstrap` again.
+
+Result: NOT READY (failures = 1, warnings = 0)

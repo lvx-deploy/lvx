@@ -1,0 +1,5 @@
+  Update Docker Hub credential
+
+    docker_hub:
+  +   on_deploy: UPDATE
+      username: lucas8811

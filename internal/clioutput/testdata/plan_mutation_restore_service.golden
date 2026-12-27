@@ -1,0 +1,18 @@
+[✓] Service api (srv-test0001) restored in lvx-plan.yaml
+
+  name: api
+  id: srv-test0001
+- on_deploy: DELETE
+  meta:
+    created_at: 0001-01-01T00:00:00Z
+  image_id: img-test0001
+  tensor_parallel_size: 0
+  scaling:
+    min_instances: 0
+    max_instances: 0
+
+The service is no longer planned for deletion
+
+Run `lvx plan` to review your planned changes
+
+Run `lvx deploy` to deploy those changes to your cloud

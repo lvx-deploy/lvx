@@ -1,0 +1,16 @@
+LVX Deploy Plan
+demo (prj-test)
+
+Order of Operations
+
+No operations to perform
+
+Result: NO CHANGES (0 operations)
+
+Resume State
+
+  Network - delete failed, stopped at: Deleting Security Groups
+    Error: delete security groups failed
+
+    Resources pending deletion:
+    • security_group (sg-alb)

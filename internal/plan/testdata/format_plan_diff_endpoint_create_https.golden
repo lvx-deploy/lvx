@@ -1,0 +1,7 @@
+  Create endpoint
+
+  + name: api
+  + id: ept-test0001
+  + service_id: srv-test0001
+  + hostname: api.example.com
+  + path_prefix: /v1

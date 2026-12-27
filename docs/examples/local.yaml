@@ -1,0 +1,5 @@
+# Copy to .lvx-deploy/local.yaml for a machine-specific AWS profile override.
+# This file is gitignored (.lvx-deploy/) and takes precedence over lvx-plan.yaml.
+#
+# See docs/03-guides/aws-access-and-team-setup.md for how profile differs from operator_roles (team access control).
+profile: lvx-dev

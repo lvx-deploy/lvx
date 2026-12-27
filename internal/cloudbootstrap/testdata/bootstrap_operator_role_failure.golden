@@ -1,0 +1,10 @@
+Result
+
+[✗] FAIL Operator Role
+
+operator role invalid bootstrap operator principal
+
+Set shared team IAM roles with --operator-role (repeatable) or provider.aws.operator_roles in lvx-plan.yaml
+(IAM role ARNs, not assumed-role session ARNs).
+
+Result: FAILED

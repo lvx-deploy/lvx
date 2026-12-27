@@ -1,0 +1,6 @@
+  Repair network foundation
+
+    foundation:
+      enabled: true
+      cidr: 10.77.0.0/16
+  ~   zone_count: 2 -> 3

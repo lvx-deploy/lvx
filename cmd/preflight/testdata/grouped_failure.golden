@@ -1,0 +1,16 @@
+LVX Deploy Preflight
+demo (prj-test) • AWS us-west-2 (123)
+
+Authentication
+[✓] OK   Identity                                                         sts:GetCallerIdentity
+
+Cloud bootstrap
+[✗] FAIL Deploy Permissions                                               missing s3:PutObject on project bucket
+
+Fixes
+
+1. Deploy Permissions
+
+    Check the automation role permissions for the project bucket.
+
+Result: ISSUES (failures = 1, warnings = 0)

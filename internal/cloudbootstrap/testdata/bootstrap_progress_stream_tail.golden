@@ -1,0 +1,26 @@
+LVX Deploy Cloud Bootstrap
+demo (prj-test1234) • AWS us-west-2 (111122223333)
+
+Provisioning bootstrap IAM
+
+12:00:00  Creating bootstrap IAM stack…
+
+Result
+
+[✓] Project bootstrapped to AWS account 111122223333
+[✓] Deploy role assumption verified
+[✓] lvx-state.yaml created
+
++ provider:
++   aws:
++     region: us-west-2
++     account_id: "111122223333"
++     bootstrap_stack_name: LvxDeployBootstrap-prj-test1234
++     bootstrap_template_version: "21"
++     automation_role_arn: arn:aws:iam::111122223333:role/LvxDeployAutomationRole-prj-test1234
++     operator_role_arns:
++       - arn:aws:iam::111122223333:role/TeamOperator
++     session_role_arn: arn:aws:iam::111122223333:role/LvxDeploySessionRole-prj-test1234
++     session_instance_profile_arn: arn:aws:iam::111122223333:instance-profile/LvxDeploySessionProfile-prj-test1234
+
+Result: READY

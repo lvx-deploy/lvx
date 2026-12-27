@@ -1,0 +1,66 @@
+// Copyright 2026 Lucas Verdante
+//
+// Licensed under the Apache License, Version 2.0 (the "License");
+// you may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
+//
+//     http://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
+
+package e2e
+
+import (
+	"fmt"
+	"time"
+)
+
+// workloadBudget is a conservative pre-spend estimate, not an AWS billing
+// limit. The run sheet must price every resource and bound transfer separately;
+// incomplete or stale price inputs must stop the run. AWS billing can lag.
+type workloadBudget struct {
+	CeilingCents        int64
+	NoCeiling           bool
+	HourlyEnvelopeCents int64 // all concurrent resources at their maximum
+	FixedEnvelopeCents  int64 // all bounded non-hourly charges
+	CleanupReserveCents int64
+	Started             time.Time
+	WorkDeadline        time.Time
+}
+
+func (b workloadBudget) validate() error {
+	if (b.NoCeiling && b.CeilingCents != 0) || (!b.NoCeiling && (b.CeilingCents <= 0 || b.CeilingCents > 1000000)) || b.HourlyEnvelopeCents <= 0 || b.HourlyEnvelopeCents > 1000000 || b.FixedEnvelopeCents <= 0 || b.FixedEnvelopeCents > 1000000 || b.CleanupReserveCents <= 0 || b.CleanupReserveCents > 1000000 || b.Started.IsZero() || !b.WorkDeadline.After(b.Started) || b.WorkDeadline.Sub(b.Started) > 24*time.Hour {
+		return fmt.Errorf("budget requires bounded reviewed prices, cleanup reserve and deadline")
+	}
+	maximum, err := b.estimatedCents(b.WorkDeadline)
+	if err != nil || (!b.NoCeiling && maximum+b.CleanupReserveCents > b.CeilingCents) {
+		return fmt.Errorf("estimated worst-case cost plus cleanup reserve exceeds the approved ceiling")
+	}
+	return nil
+}
+
+func (b workloadBudget) estimatedCents(now time.Time) (int64, error) {
+	if now.Before(b.Started) {
+		return 0, fmt.Errorf("budget clock precedes run start")
+	}
+	seconds := int64((now.Sub(b.Started) + time.Second - 1) / time.Second)
+	return b.FixedEnvelopeCents + (seconds*b.HourlyEnvelopeCents+3599)/3600, nil
+}
+
+func (b workloadBudget) check(now time.Time) error {
+	if err := b.validate(); err != nil {
+		return err
+	}
+	if !now.Before(b.WorkDeadline) {
+		return fmt.Errorf("work deadline reached; begin cleanup")
+	}
+	spent, err := b.estimatedCents(now)
+	if err != nil || (!b.NoCeiling && spent+b.CleanupReserveCents >= b.CeilingCents) {
+		return fmt.Errorf("estimated spending reached the cleanup reserve")
+	}
+	return nil
+}

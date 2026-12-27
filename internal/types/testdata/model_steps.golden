@@ -1,0 +1,32 @@
+{
+  "labels": {
+    "aws.model.delete.complete": "Complete model deletion",
+    "aws.model.delete.start": "Start model deletion",
+    "aws.model.s3.delete": "Delete staged artifacts from S3"
+  },
+  "metadata": {
+    "aws.model.delete.complete": {
+      "group": "lifecycle",
+      "order": 999,
+      "visible": false
+    },
+    "aws.model.delete.start": {
+      "group": "lifecycle",
+      "order": 1,
+      "visible": false
+    },
+    "aws.model.s3.delete": {
+      "group": "s3",
+      "order": 1,
+      "visible": true
+    }
+  },
+  "orders": {
+    "AWSModelDeleteStepOrder": [
+      "aws.model.delete.start",
+      "aws.model.s3.delete",
+      "aws.model.delete.complete"
+    ]
+  },
+  "update_labels": {}
+}

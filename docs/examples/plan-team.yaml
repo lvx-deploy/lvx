@@ -1,0 +1,14 @@
+# Example team lvx-plan.yaml fragment (provider.aws section).
+# Copy operator role ARNs from your AWS IAM Identity Center permission sets.
+#
+# Experimental team setup; see docs/03-guides/aws-access-and-team-setup.md before use.
+
+name: team-inference
+id: prj-example01
+provider:
+  aws:
+    region: us-west-2
+    profile: lvx-dev # optional team default; override per machine in .lvx-deploy/local.yaml
+    operator_roles:
+      - arn:aws:iam::111122223333:role/aws-reserved/sso.amazonaws.com/AWSReservedSSO_LvxDeployProjectEditors_abc123
+      - arn:aws:iam::111122223333:role/aws-reserved/sso.amazonaws.com/AWSReservedSSO_LvxDeployProjectAdmins_def456

@@ -1,0 +1,9 @@
+Deletion
+
+  1/3 Deleting security_group          sg-orphan01 (may take a few minutes)
+  2/3 Deleting iam_role                lvx-orphan-role
+       deletion initiated; AWS is still processing it asynchronously
+  3/3 Deleting s3_bucket               lvx-deploy-prj-test
+       AccessDenied: insufficient permissions
+Result: COMPLETE (deleted=1, failed=1, pending=1, skipped=0)
+

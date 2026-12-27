@@ -1,0 +1,14 @@
+aws.network.create_vpc
+  Create VPC
+
+aws.network.create_igw
+  Create Internet Gateway
+  Attach Internet Gateway to VPC
+
+aws.network.create_subnets_public
+  Create public subnets
+
+aws.network.create_route_tables_public
+  Create public route tables
+  Create Internet Gateway routes
+  Associate route tables to subnets

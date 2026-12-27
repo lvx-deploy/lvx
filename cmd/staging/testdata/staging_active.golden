@@ -1,0 +1,21 @@
+LVX Deploy Staging
+demo (prj-test) • AWS us-west-2
+
+Model Staging
+
+  tiny-model             SUCCEEDED     completed 2h ago
+  broken-model           FAILED        failed
+  download failed
+  Worker:  i-abc123   RUNNING  (launched 5m ago)
+           heartbeat: just now
+           CloudWatch: https://us-west-2.console.aws.amazon.com/cloudwatch/home?region=us-west-2#logsV2:log-groups/log-group/$252Flvx-deploy$252Fstaging
+
+Image Build
+
+  bundle-a               FAILED        img-1
+
+  [✗] ami create failed
+
+  Next steps
+
+      Check the build logs to identify the cause before retrying.

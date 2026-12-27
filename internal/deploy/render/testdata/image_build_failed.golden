@@ -1,0 +1,23 @@
+[✗] Image build failed
+  Deployment stopped before creating services that require the failed images.
+
+recovery-trial (img-xvftw3r3): Inference container exited with code 1 (OOM-killed: no)
+  CloudWatch logs: <attempt link>
+
+  Qwen/Qwen3.5-9B / vllm@v0.34.0 / g6.2xlarge
+
+  [✗] Mamba cache allocation failure
+      vLLM requested 256 sequences but had only 241 Mamba cache blocks.
+
+  Suggested fix
+
+      Reduce the maximum sequence count
+      lvx image edit img-xvftw3r3 --runtime-arg max-num-seqs=128
+
+      This may reduce throughput.
+
+  After making changes, review lvx plan and retry with lvx deploy.
+
+  <!> Retrying can incur additional GPU charges.
+
+Run `lvx staging -v` for captured diagnostics

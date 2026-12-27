@@ -1,0 +1,12 @@
+LVX Deploy
+demo (prj-test) • AWS us-west-2 (123456789012)
+
+Starting Deployment
+
+Deploying Network Edge
+
+16:01:00  Creating ALB…
+16:01:01  Creating NAT gateway…
+16:01:07  [✓] Created NAT gateway  6s
+[✓] Network edge deployed                    7s
+

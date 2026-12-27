@@ -1,0 +1,297 @@
+#!/bin/bash
+set -euo pipefail
+
+# {{ .BootMarker }}
+export LVX_REGION={{ .Region | shellQuote }}
+export LVX_SERVICE_ID={{ .ServiceID | shellQuote }}
+export LVX_BUCKET={{ .Bucket | shellQuote }}
+export LVX_PROJECT_ID={{ .ProjectID | shellQuote }}
+export LVX_TARGET_GROUP_ARN={{ .TargetGroupARN | shellQuote }}
+export LVX_LOG_GROUP={{ .LogGroup | shellQuote }}
+export LVX_USAGE_LOG_GROUP={{ .UsageLogGroup | shellQuote }}
+export LVX_LISTEN={{ .Listen | shellQuote }}
+export LVX_UPSTREAM={{ .Upstream | shellQuote }}
+export LVX_HEALTH_PATH="/health"
+
+if ! command -v docker &>/dev/null; then
+  dnf install -y docker
+  systemctl enable --now docker
+fi
+
+# GPU probes and inference share a 75-minute deadline, leaving time for sidecar
+# setup before the deploy watcher's 85-minute health deadline. Retry processes
+# that exit, but do not discard a running model load at an arbitrary interval.
+BOOT_DEADLINE=$((SECONDS + 4500))
+boot_remaining() {
+  local remaining=$((BOOT_DEADLINE - SECONDS))
+  (( remaining > 0 )) || return 1
+  printf '%s\n' "$remaining"
+}
+boot_probe() {
+  local remaining
+  remaining=$(boot_remaining) || return 1
+  (( remaining <= 900 )) || remaining=900
+  timeout --kill-after=10s "$remaining" "$@"
+}
+
+# Stop the AMI-baked container before probing GPU readiness. Starting before
+# cloud-init completes can race the NVIDIA driver.
+BAKED_CONTAINER_IMAGE=""
+if docker inspect lvx-srv &>/dev/null; then
+  BAKED_CONTAINER_IMAGE=$(docker inspect -f '{{ "{{.Config.Image}}" }}' lvx-srv)
+  docker update --restart=no lvx-srv >/dev/null 2>&1 || true
+  docker stop lvx-srv >/dev/null 2>&1 || true
+fi
+
+# Wait for the host NVIDIA stack first.
+if command -v nvidia-smi &>/dev/null; then
+  HOST_GPU_READY=0
+  for _ in $(seq 1 36); do
+    if nvidia-smi &>/dev/null; then
+      HOST_GPU_READY=1
+      break
+    fi
+    boot_remaining >/dev/null || break
+    sleep 5
+  done
+  if [[ "$HOST_GPU_READY" != "1" ]]; then
+    echo "LVX service boot failed: host NVIDIA driver did not become ready" >&2
+    exit 1
+  fi
+fi
+
+# Host and container nvidia-smi are insufficient: the first AMI-restored vLLM
+# process previously failed CUDA initialization after both had succeeded, while
+# a Docker restart recovered. Exercise PyTorch's CUDA userspace path and touch a
+# device allocation before starting inference. The retry also handles the known
+# cold-snapshot case where the first Python process fails after restoring image
+# layers and a subsequent process succeeds once those layers are resident.
+if [[ -n "$BAKED_CONTAINER_IMAGE" ]] && command -v nvidia-smi &>/dev/null; then
+  PYTORCH_CUDA_READY=0
+  GPU_PREFLIGHT_OUTPUT=""
+  GPU_PREFLIGHT_CODE='import torch; assert torch.cuda.is_available(), "torch.cuda.is_available() is false"; torch.empty(1, device="cuda"); torch.cuda.synchronize(); print(torch.cuda.get_device_name(0))'
+  for _ in $(seq 1 3); do
+    if GPU_PREFLIGHT_OUTPUT=$(boot_probe docker run --rm --name lvx-gpu-preflight --gpus all --entrypoint /usr/bin/python3 "$BAKED_CONTAINER_IMAGE" -c "$GPU_PREFLIGHT_CODE" 2>&1); then
+      PYTORCH_CUDA_READY=1
+      break
+    fi
+    docker rm -f lvx-gpu-preflight >/dev/null 2>&1 || true
+    boot_remaining >/dev/null || break
+    sleep 5
+  done
+  if [[ "$PYTORCH_CUDA_READY" != "1" ]]; then
+    echo "LVX service boot failed: PyTorch CUDA preflight did not become ready" >&2
+    echo "$GPU_PREFLIGHT_OUTPUT" >&2
+    exit 1
+  fi
+  echo "LVX service boot: PyTorch CUDA preflight passed ($GPU_PREFLIGHT_OUTPUT)"
+
+  # vLLM imports additional CUDA-facing modules while constructing its CLI and
+  # device configuration. On cold restored volumes that later path has failed
+  # even after the basic PyTorch probe passed. Exercise the same parser/device
+  # initialization without loading the model; a retry warms those image layers
+  # before the durable inference process is created.
+  VLLM_CLI_READY=0
+  VLLM_CLI_OUTPUT=""
+  for _ in $(seq 1 3); do
+    if VLLM_CLI_OUTPUT=$(boot_probe docker run --rm --name lvx-cli-preflight --gpus all --entrypoint /usr/local/bin/vllm "$BAKED_CONTAINER_IMAGE" serve --help 2>&1); then
+      VLLM_CLI_READY=1
+      break
+    fi
+    docker rm -f lvx-cli-preflight >/dev/null 2>&1 || true
+    boot_remaining >/dev/null || break
+    sleep 5
+  done
+  if [[ "$VLLM_CLI_READY" != "1" ]]; then
+    echo "LVX service boot failed: vLLM CUDA CLI preflight did not become ready" >&2
+    echo "$VLLM_CLI_OUTPUT" >&2
+    exit 1
+  fi
+  echo "LVX service boot: vLLM CUDA CLI preflight passed"
+
+fi
+
+# Read checkpoint blocks in bounded buffers before inference's lazy mmap reads.
+# Fresh EBS volumes restore snapshot blocks on first access; small random faults
+# can otherwise consume the startup budget. This shares the original deadline.
+REMAINING=$(boot_remaining) || exit 1
+echo "LVX service boot: preparing model storage"
+if ! timeout --kill-after=10s "$REMAINING" python3 - {{ .ModelDirectory | shellQuote }} <<'LVX_MODEL_WARM'
+{{ .ModelWarmScript }}
+LVX_MODEL_WARM
+then
+  echo "LVX service boot failed: model storage preparation did not complete within the startup budget" >&2
+  exit 1
+fi
+
+# New images include the exact docker run command used during the successful
+# image-build health check. Recreate lvx-srv so no build-worker NVIDIA runtime
+# state crosses the AMI boundary.
+if [[ -x {{ .ContainerLauncher | shellQuote }} ]]; then
+  echo "LVX service boot: starting inference with controlled retries"
+  CONTROLLED_LAUNCHER=/tmp/lvx-run-inference-once
+  sed 's/--restart always/--restart no/' {{ .ContainerLauncher | shellQuote }} >"$CONTROLLED_LAUNCHER"
+  chmod 0700 "$CONTROLLED_LAUNCHER"
+  INFERENCE_READY=0
+  STARTUP_OUTPUT=""
+  STARTUP_ATTEMPT=0
+  for STARTUP_ATTEMPT in $(seq 1 3); do
+    REMAINING=$(boot_remaining) || break
+    docker rm -f lvx-srv >/dev/null 2>&1 || true
+    if ! timeout --kill-after=10s "$REMAINING" "$CONTROLLED_LAUNCHER" >/dev/null; then
+      STARTUP_OUTPUT="failed to create inference container"
+      sleep 5
+      continue
+    fi
+    while boot_remaining >/dev/null; do
+      CONTAINER_STATE=$(docker inspect -f '{{ "{{.State.Status}}" }}' lvx-srv 2>/dev/null || true)
+      if [[ "$CONTAINER_STATE" != "running" ]]; then
+        STARTUP_OUTPUT=$(docker logs --tail 40 lvx-srv 2>&1 || true)
+        echo "LVX service boot: inference attempt $STARTUP_ATTEMPT exited before health" >&2
+        break
+      fi
+      if curl --connect-timeout 1 --max-time 2 -fsS http://127.0.0.1:8000/health >/dev/null 2>&1; then
+        INFERENCE_READY=1
+        break 2
+      fi
+      sleep 5
+    done
+    CONTAINER_STATE=$(docker inspect -f '{{ "{{.State.Status}}" }}' lvx-srv 2>/dev/null || true)
+    if [[ "$CONTAINER_STATE" == "running" ]]; then
+      STARTUP_OUTPUT="inference container did not become healthy before the shared startup deadline"
+      docker stop lvx-srv >/dev/null 2>&1 || true
+      break
+    fi
+    boot_remaining >/dev/null || break
+    sleep 5
+  done
+  rm -f "$CONTROLLED_LAUNCHER"
+  if [[ "$INFERENCE_READY" != "1" ]]; then
+    echo "LVX service boot failed: inference container did not become healthy after $STARTUP_ATTEMPT attempts" >&2
+    echo "$STARTUP_OUTPUT" >&2
+    exit 1
+  fi
+  docker update --restart=always lvx-srv >/dev/null
+  echo "LVX service boot: inference healthy with zero Docker restarts (attempt $STARTUP_ATTEMPT)"
+else
+  echo "LVX service boot failed: launch image is missing the inference launcher" >&2
+  exit 1
+fi
+
+# Usage events: lvx-auth writes one JSON line per request to stdout (only when the
+# service's auth manifest opts in); systemd appends stdout here and the CloudWatch
+# agent ships it to the usage log group. Operational logs stay on stderr/journal.
+install -d -m 0750 /var/log/lvx
+install -m 0640 /dev/null /var/log/lvx/usage.jsonl
+if ! command -v logrotate &>/dev/null; then
+  dnf install -y logrotate || true
+fi
+mkdir -p /etc/logrotate.d
+cat >/etc/logrotate.d/lvx-usage <<'ROTATE'
+/var/log/lvx/usage.jsonl {
+    size 50M
+    rotate 2
+    copytruncate
+    missingok
+    notifempty
+    nocompress
+}
+ROTATE
+
+# Ensure lvx-auth systemd unit supports reload (SIGHUP) even on older AMIs.
+mkdir -p /etc/lvx /etc/systemd/system
+cat >/etc/systemd/system/lvx-auth.service <<'UNIT'
+[Unit]
+Description=LVX auth reverse proxy
+After=docker.service network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+EnvironmentFile=-/etc/lvx/auth.env
+ExecStart=/usr/local/bin/lvx-auth
+ExecReload=/bin/kill -HUP $MAINPID
+StandardOutput=append:/var/log/lvx/usage.jsonl
+StandardError=journal
+Restart=always
+RestartSec=2
+
+[Install]
+WantedBy=multi-user.target
+UNIT
+
+# Write lvx-auth environment and start the sidecar (cloud allowlist mode).
+umask 077
+cat >/etc/lvx/auth.env <<EOF
+LVX_REGION=${LVX_REGION}
+LVX_SERVICE_ID=${LVX_SERVICE_ID}
+LVX_BUCKET=${LVX_BUCKET}
+LVX_PROJECT_ID=${LVX_PROJECT_ID}
+LVX_TARGET_GROUP_ARN=${LVX_TARGET_GROUP_ARN}
+LVX_SCALING_TELEMETRY=1
+LVX_LISTEN=${LVX_LISTEN}
+LVX_UPSTREAM=${LVX_UPSTREAM}
+LVX_HEALTH_PATH=${LVX_HEALTH_PATH}
+LVX_AUTH_POLL_INTERVAL=30s
+LVX_TRUST_PROXY=1
+EOF
+systemctl daemon-reload
+systemctl enable --now lvx-auth || systemctl restart lvx-auth
+
+# Install CloudWatch Agent and ship cloud-init + lvx-srv container logs.
+if ! command -v amazon-cloudwatch-agent-ctl &>/dev/null; then
+  dnf install -y amazon-cloudwatch-agent
+fi
+
+DOCKER_LOG=""
+if CID=$(docker inspect -f '{{ "{{.Id}}" }}' lvx-srv 2>/dev/null); then
+  DOCKER_LOG="/var/lib/docker/containers/${CID}/${CID}-json.log"
+fi
+
+CW_CONFIG=/opt/aws/amazon-cloudwatch-agent/etc/amazon-cloudwatch-agent.json
+cat >"$CW_CONFIG" <<EOF
+{
+  "agent": {
+    "region": "${LVX_REGION}"
+  },
+  "logs": {
+    "logs_collected": {
+      "files": {
+        "collect_list": [
+          {
+            "file_path": "/var/log/cloud-init-output.log",
+            "log_group_name": "${LVX_LOG_GROUP}",
+            "log_stream_name": "{instance_id}-cloud-init",
+            "retention_in_days": {{ .RetentionDays }}
+          }
+EOF
+if [[ -n "$DOCKER_LOG" ]]; then
+  cat >>"$CW_CONFIG" <<EOF
+          ,{
+            "file_path": "${DOCKER_LOG}",
+            "log_group_name": "${LVX_LOG_GROUP}",
+            "log_stream_name": "{instance_id}-docker",
+            "retention_in_days": {{ .RetentionDays }}
+          }
+EOF
+fi
+# Usage events. No retention_in_days here: the deployer owns that log group's retention.
+cat >>"$CW_CONFIG" <<EOF
+          ,{
+            "file_path": "/var/log/lvx/usage.jsonl",
+            "log_group_name": "${LVX_USAGE_LOG_GROUP}",
+            "log_stream_name": "{instance_id}-usage",
+            "timestamp_format": "%Y-%m-%dT%H:%M:%S.%fZ",
+            "timezone": "UTC"
+          }
+EOF
+cat >>"$CW_CONFIG" <<'EOF'
+        ]
+      }
+    }
+  }
+}
+EOF
+
+/opt/aws/amazon-cloudwatch-agent/bin/amazon-cloudwatch-agent-ctl \
+  -a fetch-config -m ec2 -s -c file:"$CW_CONFIG" || true

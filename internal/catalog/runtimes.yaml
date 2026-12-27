@@ -1,0 +1,22 @@
+schema_ver: 1
+
+# default_instance_type below is documentation only; the CLI does not read it.
+# Omitting --instance-type uses internal/instance/instance_type_region.go
+# (ec2offer.DefaultGPU, typically g5.xlarge, then closest offered NVIDIA GPU).
+
+runtimes:
+  - id: vllm
+    description: "vLLM is a fast and easy-to-use library for LLM inference and serving."
+
+    image_template: "docker.io/vllm/vllm-openai:{tag}"
+    default_tag: "v0.34.0"
+    github_repo: "vllm-project/vllm"
+
+    container_port: 8000
+    container_health_path: "/health"
+    # CMD args for the vllm-openai image (ENTRYPOINT is already ["vllm", "serve"]).
+    start_command:
+      - "/opt/lvx/model"
+
+    default_instance_type:
+      aws: g5.xlarge

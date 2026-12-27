@@ -1,0 +1,19 @@
+Result
+
+[✓] Project bootstrapped to AWS account 123456789012
+[✓] Deploy role assumption verified
+[✓] lvx-state.yaml created
+
++ provider:
++   aws:
++     region: us-west-2
++     account_id: "123456789012"
++     bootstrap_stack_name: LvxDeployBootstrap-prj-test
++     bootstrap_template_version: "21"
++     automation_role_arn: arn:aws:iam::123456789012:role/LvxDeployAutomationRole-prj-test
++     operator_role_arns:
++       - arn:aws:iam::123456789012:role/TeamOperator
++     session_role_arn: arn:aws:iam::123456789012:role/LvxDeploySessionRole-prj-test
++     session_instance_profile_arn: arn:aws:iam::123456789012:instance-profile/LvxDeploySessionProfile-prj-test
+
+Result: READY

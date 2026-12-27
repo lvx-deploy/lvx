@@ -1,0 +1,4 @@
+  Delete project bucket, workers, and IAM
+
+  - name: demo
+  - id: prj-test1234

@@ -1,0 +1,47 @@
+LVX Deploy Plan
+demo (prj-test)
+
+Plan Diff Summary
+
+  Build image
+
+  + name: q1-img
+  + id: img-e4jnbp8j
+  + model_id: mdl-test
+  + instance_type: g4dn.xlarge
+  + architecture: x86_64
+  + resolved:
+  +   bundle_name: org/tiny/vllm@v0.32.0/x86_64
+
+  Build image
+
+  + name: q2-img
+  + id: img-04st8u0s
+  + model_id: mdl-test
+  + instance_type: g4dn.xlarge
+  + architecture: x86_64
+  + resolved:
+  +   bundle_name: org/tiny/vllm@v0.32.0/x86_64
+
+  Build image
+
+  + name: q3-img
+  + id: img-o2xnp5ik
+  + model_id: mdl-test
+  + instance_type: g4dn.xlarge
+  + architecture: x86_64
+  + resolved:
+  +   bundle_name: org/tiny/vllm@v0.32.0/x86_64
+
+Order of Operations
+
+  1/4 Upload lvx-auth sidecar binaries to project storage
+  2/4 Build image q1-img (img-e4jnbp8j)  org/tiny / vllm@v0.32.0 / x86_64
+  3/4 Build image q2-img (img-04st8u0s)  org/tiny / vllm@v0.32.0 / x86_64
+  4/4 Build image q3-img (img-o2xnp5ik)  org/tiny / vllm@v0.32.0 / x86_64
+
+Result: PENDING (4 operations)
+
+(ℹ) ECR expires cached runtime images 30 days after push. Older images may expire soon after the policy first applies.
+
+Run `lvx deploy` to apply these changes

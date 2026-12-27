@@ -1,0 +1,5 @@
+(ℹ) Deploy will retry 2 failed image builds:
+    q-img (img-e4jnbp8j) - health check timed out
+    q-audio2 (img-o2xnp5ik) - health check timed out
+
+    Run `lvx staging` for failure details and CloudWatch logs.

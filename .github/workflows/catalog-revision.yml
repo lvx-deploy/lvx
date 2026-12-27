@@ -1,0 +1,30 @@
+name: Community catalog revision
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+jobs:
+  catalog-revision:
+    # Opt in after the first versioned catalog is on the default branch.
+    if: >-
+      vars.LVX_CATALOG_REVISION_CHECK == 'true' &&
+      github.event.before != '0000000000000000000000000000000000000000'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+      - name: Compare the merge result or push with its base
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha || github.event.before }}
+        run: go run ./scripts/catalog-revision check "$BASE_SHA"

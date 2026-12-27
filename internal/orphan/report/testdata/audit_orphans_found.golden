@@ -1,0 +1,19 @@
+LVX Deploy Audit
+demo (prj-test) • AWS us-west-2 (123456789012)
+
+Orphaned Resources
+
+╭────────────┬──────────────┬────────────────────╮
+│COMPONENT ID│RESOURCE TYPE │RESOURCE ID         │
+├────────────┼──────────────┼────────────────────┤
+│srv-orphan01│security_group│sg-0abc1234567890def│
+│srv-orphan02│iam_role      │lvx-srv-orphan02    │
+╰────────────┴──────────────┴────────────────────╯
+
+Result: 2 orphaned resources found (128 scanned)
+
+Next Steps
+
+Run `lvx project prune` to delete all orphaned resources in us-west-2 (Warning: do not use if you have multiple LVX Deploy projects in the same region)
+
+Run `lvx project prune --component-id <component-id>` to delete orphaned resources for that specific component

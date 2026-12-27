@@ -1,0 +1,10 @@
+LVX Deploy Preflight
+demo (prj-test) • AWS us-west-2 (123)
+
+Authentication
+[✓] OK   Identity                                                         sts:GetCallerIdentity
+
+Cloud bootstrap
+[✓] OK   Automation Role                                                  LvxDeployAutomationRole assumed for preflight checks
+
+Result: READY (failures = 0, warnings = 0)

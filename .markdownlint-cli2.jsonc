@@ -1,0 +1,17 @@
+{
+  // Check repository documentation, GitHub templates, and qualification records.
+  "globs": ["*.md", "docs/**/*.md", ".github/**/*.md", "test/qualification/**/*.md"],
+
+  // Keep the checks focused on Markdown structure and spacing.
+  "config": {
+    "default": false,
+    "MD001": true, // Avoid skipping heading levels.
+    "MD009": true, // Remove unwanted trailing spaces.
+    "MD010": true, // Use spaces instead of hard tabs.
+    "MD012": true, // Avoid consecutive blank lines.
+    "MD031": true, // Surround fenced code blocks with blank lines.
+    "MD032": true, // Surround lists with blank lines.
+    "MD040": true, // Specify a language for fenced code blocks.
+    "MD042": true  // Give each link a destination.
+  }
+}

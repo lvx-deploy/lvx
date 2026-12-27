@@ -1,0 +1,55 @@
+lvx
+lvx-*.yaml
+lvx-deploy
+.lvx-deploy/
+
+main
+main.bin
+
+# Binaries for programs and plugins
+/dist/
+/internal/lvxauth/build/bundle/
+*.exe
+*.exe~
+*.dll
+*.so
+*.dylib
+
+# Test binary, built with `go test -c`
+*.test
+
+# Output of the go coverage tool
+*.out
+*.coverprofile
+
+# Go workspace file
+go.work
+go.work.sum
+
+# Local environment files and credentials
+.env
+.env.*
+!.env.example
+.aws/
+*.pem
+*.key
+*.p12
+*.pfx
+
+# Dependency directories (vendor/)
+vendor/
+
+# Go build cache
+*.cache
+*.log
+
+# IDE/editor specific
+.idea/
+.vscode/
+*.swp
+
+# macOS
+.DS_Store
+
+# Windows
+Thumbs.db

@@ -1,0 +1,7 @@
+LVX Deploy
+demo (prj-test) • AWS us-east-1
+
+Resuming In-flight Deployment Watch
+
+  Image build: tiny (img-1)
+  Service deletion: old-api (srv-1)

@@ -1,0 +1,19 @@
+Review the Community catalog draft before opening an inference configuration issue.
+https://github.com/lvx-deploy/lvx/issues/new?template=inference_configuration.md
+Share only sanitized details. Nothing was sent.
+
+What failed?
+The inference container exited before becoming healthy. LVX Deploy could not classify the cause.
+Current CLI version  0.0.0-dev
+Runtime              vLLM v0.34.0
+Build instance       g6.2xlarge
+[Add a short sanitized error, previous settings and public model details if appropriate.]
+
+What worked?
+The next image build succeeded after this change.
+--runtime-arg gpu-memory-utilization=[add sanitized value]
+[Describe any other changes. The cause is unconfirmed.]
+
+What did you verify?
+Image build succeeded. Service startup and requests are unverified.
+[Add any checks you performed separately.]

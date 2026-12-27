@@ -1,0 +1,17 @@
+Building Images
+
+12:00:00  [✓] Completed image build: tiny (img-1)  0s
+  Image in AWS: https://us-west-2.console.aws.amazon.com/ec2/home?region=us-west-2#ImageDetails:imageId=ami-123
+12:00:00  [✓] Completed image build: other (img-2)  0s
+  Image in AWS: https://us-west-2.console.aws.amazon.com/ec2/home?region=us-west-2#ImageDetails:imageId=ami-456
+
+[✗] Some image build tasks failed
+  Deployment stopped before creating services that require the failed images.
+
+failed (img-failed): FAILED
+
+  <!> Build artifacts remain. Review the cleanup before replacing the image.
+
+  Review lvx image delete img-failed and deploy the deletion first.
+
+Run `lvx staging` for details

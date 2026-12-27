@@ -1,0 +1,14 @@
+LVX Deploy Plan
+demo (prj-test)
+
+Order of Operations
+
+No operations to perform
+
+Result: NO CHANGES (0 operations)
+
+Resume State
+
+  Endpoint API - waiting on endpoint DNS
+
+Run `lvx deploy` after pointing the hostname at the load balancer (replace conflicting exact records; wildcards can remain)

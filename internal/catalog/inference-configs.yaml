@@ -1,0 +1,68 @@
+schema_version: 1
+catalog_revision: 1
+
+# Model rules select text-only serving and parsing for a specific runtime release.
+model_rules:
+  - id: qwen3.5
+    name: Qwen3.5
+    architecture: Qwen3_5ForConditionalGeneration
+    model_type: qwen3_5
+    text_model_type: qwen3_5_text
+    pipeline_tags: [image-text-to-text]
+    runtime: vllm
+    version: "0.34.0"
+    reasoning_parser: qwen3
+  - id: ministral-3
+    name: Ministral 3
+    architecture: Mistral3ForConditionalGeneration
+    model_type: mistral3
+    text_model_type: ministral3
+    pipeline_tags: ["", image-text-to-text]
+    runtime: vllm
+    version: "0.34.0"
+  - id: gemma-4
+    name: Gemma 4
+    architecture: Gemma4ForConditionalGeneration
+    model_type: gemma4
+    text_model_type: gemma4_text
+    pipeline_tags: [any-to-any]
+    runtime: vllm
+    version: "0.34.0"
+    reasoning_parser: gemma4
+
+# Each fix identifies the failed build. See the retry evidence in
+# test/qualification/results/vllm-0.34.0.md under "Build fixes".
+build_fixes:
+  - id: qwen3.5-9b-scheduler
+    model_rule: qwen3.5
+    repo_id: Qwen/Qwen3.5-9B
+    revision: c202236235762e1c871ad0ccb60c8ee5ba337b9a
+    runtime: vllm
+    version: v0.34.0
+    digest: sha256:20fdb089454afbb324efa4110a2c025ff7b27cc1a086e07aa580b18df8ad1ce1
+    instance_type: g6.2xlarge
+    failure: mamba_cache
+    automatic: true
+    inference:
+      runtime_args:
+        max-num-seqs: "128"
+    recorded_at: 2026-11-26
+    reason: >-
+      The default 256 sequences exceeded the L4's Mamba cache capacity in November
+      (238 blocks) and in the December 22 Ohio rerun (241 blocks). Both passed
+      with 128 sequences at 8,192 tokens. Ohio also verified that a fresh image
+      reused the fix and served authenticated inference.
+  - id: gemma-4-e4b-l40s
+    model_rule: gemma-4
+    repo_id: google/gemma-4-E4B-it
+    revision: 4ecc2ba63bcac23ba4a767fc87025b1450f84c9c
+    runtime: vllm
+    version: v0.34.0
+    digest: sha256:20fdb089454afbb324efa4110a2c025ff7b27cc1a086e07aa580b18df8ad1ce1
+    instance_type: g6.2xlarge
+    failure: kv_cache
+    alternative_instance_type: g6e.2xlarge
+    recorded_at: 2026-11-28
+    reason: >-
+      Gemma 4 E4B-it ran out of KV cache on the L4 even at 64 sequences.
+      The L40S passed at 8,192 tokens with the default scheduler.

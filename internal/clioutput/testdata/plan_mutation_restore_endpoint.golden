@@ -1,0 +1,16 @@
+[✓] Endpoint public (ept-test0001) restored in lvx-plan.yaml
+
+  name: public
+  id: ept-test0001
+- on_deploy: DELETE
+  meta:
+    created_at: 0001-01-01T00:00:00Z
+  service_id: srv-test0001
+  hostname: ""
+  path_prefix: /
+
+The endpoint is no longer planned for deletion
+
+Run `lvx plan` to review your planned changes
+
+Run `lvx deploy` to deploy those changes to your cloud

@@ -1,0 +1,193 @@
+{
+  "delete": [
+    "aws.service.delete.start",
+    "aws.service.ec2.delete_asg",
+    "aws.service.ec2.delete_lt",
+    "aws.service.bootstrap.listener_rule.delete",
+    "aws.service.tg.delete",
+    "aws.service.sg.delete",
+    "aws.service.iam.delete",
+    "aws.service.auth_manifest.delete",
+    "aws.service.scaling_telemetry.delete",
+    "aws.service.logs.delete",
+    "aws.service.delete.complete"
+  ],
+  "deploy": [
+    "aws.service.deploy.start",
+    "aws.service.iam.create",
+    "aws.service.logs.create",
+    "aws.service.usage_logs.reconcile",
+    "aws.service.sg.create",
+    "aws.service.tg.create",
+    "aws.service.ec2.create_lt",
+    "aws.service.ec2.create_asg",
+    "aws.service.ec2.create_asg_scaling_policy",
+    "aws.service.bootstrap.listener_rule.create",
+    "aws.service.ec2.wait_instance",
+    "aws.service.bootstrap.wait_ready",
+    "aws.service.deploy.complete"
+  ],
+  "labels": {
+    "aws.service.auth_manifest.delete": "Delete service auth manifest from S3",
+    "aws.service.bootstrap.listener_rule.create": "Create temporary listener rule",
+    "aws.service.bootstrap.listener_rule.delete": "Delete temporary listener rule",
+    "aws.service.bootstrap.wait_ready": "Wait for inference server (usually 5-10 min with built launch image)",
+    "aws.service.delete.complete": "Complete service deletion",
+    "aws.service.delete.start": "Start service deletion",
+    "aws.service.deploy.complete": "Complete service deployment",
+    "aws.service.deploy.start": "Start service deployment",
+    "aws.service.ec2.create_asg": "Create auto-scaling group",
+    "aws.service.ec2.create_asg_scaling_policy": "Configure autoscaling policy",
+    "aws.service.ec2.create_lt": "Create launch template",
+    "aws.service.ec2.delete_asg": "Delete auto-scaling group (may take 10+ minutes)",
+    "aws.service.ec2.delete_lt": "Delete launch template",
+    "aws.service.ec2.wait_instance": "Wait for EC2 instance(s) (may take a few minutes)",
+    "aws.service.iam.create": "Create IAM role",
+    "aws.service.iam.delete": "Delete IAM role",
+    "aws.service.logs.create": "Create CloudWatch log group",
+    "aws.service.logs.delete": "Delete CloudWatch log group",
+    "aws.service.scaling_telemetry.delete": "Delete service scaling telemetry from S3",
+    "aws.service.sg.create": "Create security group",
+    "aws.service.sg.delete": "Delete security group",
+    "aws.service.tg.create": "Create target group",
+    "aws.service.tg.delete": "Delete target group",
+    "aws.service.usage_logs.reconcile": "Create usage log group"
+  },
+  "metadata": {
+    "aws.service.auth_manifest.delete": {
+      "group": "storage",
+      "order": 1,
+      "visible": true
+    },
+    "aws.service.bootstrap.listener_rule.create": {
+      "group": "instance",
+      "order": 6,
+      "visible": true
+    },
+    "aws.service.bootstrap.listener_rule.delete": {
+      "group": "instance",
+      "order": 3,
+      "visible": true
+    },
+    "aws.service.bootstrap.wait_ready": {
+      "group": "instance",
+      "order": 8,
+      "visible": true
+    },
+    "aws.service.delete.complete": {
+      "group": "lifecycle",
+      "order": 999,
+      "visible": false
+    },
+    "aws.service.delete.start": {
+      "group": "lifecycle",
+      "order": 1,
+      "visible": false
+    },
+    "aws.service.deploy.complete": {
+      "group": "lifecycle",
+      "order": 999,
+      "visible": false
+    },
+    "aws.service.deploy.start": {
+      "group": "lifecycle",
+      "order": 1,
+      "visible": false
+    },
+    "aws.service.ec2.create_asg": {
+      "group": "instance",
+      "order": 4,
+      "visible": true
+    },
+    "aws.service.ec2.create_asg_scaling_policy": {
+      "group": "instance",
+      "order": 5,
+      "visible": true
+    },
+    "aws.service.ec2.create_lt": {
+      "group": "instance",
+      "order": 3,
+      "visible": true
+    },
+    "aws.service.ec2.delete_asg": {
+      "group": "instance",
+      "order": 1,
+      "visible": true
+    },
+    "aws.service.ec2.delete_lt": {
+      "group": "instance",
+      "order": 2,
+      "visible": true
+    },
+    "aws.service.ec2.wait_instance": {
+      "group": "instance",
+      "order": 7,
+      "visible": true
+    },
+    "aws.service.iam.create": {
+      "group": "iam",
+      "order": 1,
+      "visible": true
+    },
+    "aws.service.iam.delete": {
+      "group": "iam",
+      "order": 1,
+      "visible": true
+    },
+    "aws.service.logs.create": {
+      "group": "observability",
+      "order": 1,
+      "visible": true
+    },
+    "aws.service.logs.delete": {
+      "group": "observability",
+      "order": 1,
+      "visible": true
+    },
+    "aws.service.scaling_telemetry.delete": {
+      "group": "storage",
+      "order": 2,
+      "visible": true
+    },
+    "aws.service.sg.create": {
+      "group": "instance",
+      "order": 1,
+      "visible": true
+    },
+    "aws.service.sg.delete": {
+      "group": "instance",
+      "order": 5,
+      "visible": true
+    },
+    "aws.service.tg.create": {
+      "group": "instance",
+      "order": 2,
+      "visible": true
+    },
+    "aws.service.tg.delete": {
+      "group": "instance",
+      "order": 4,
+      "visible": true
+    },
+    "aws.service.usage_logs.reconcile": {
+      "group": "observability",
+      "order": 2,
+      "visible": true
+    }
+  },
+  "update_labels": {
+    "aws.service.bootstrap.listener_rule.create": "Create temporary listener rule",
+    "aws.service.bootstrap.wait_ready": "Verify inference health after scaling (usually quick on UPDATE)",
+    "aws.service.deploy.complete": "Complete service update",
+    "aws.service.deploy.start": "Start service update",
+    "aws.service.ec2.create_asg": "Update auto-scaling group capacity",
+    "aws.service.ec2.create_asg_scaling_policy": "Reconcile autoscaling policy",
+    "aws.service.ec2.create_lt": "Reconcile launch template",
+    "aws.service.ec2.wait_instance": "Verify EC2 capacity (quick when no new instances launch)",
+    "aws.service.iam.create": "Reconcile IAM role",
+    "aws.service.logs.create": "Reconcile CloudWatch log group",
+    "aws.service.sg.create": "Reconcile security group",
+    "aws.service.tg.create": "Reconcile target group",
+    "aws.service.usage_logs.reconcile": "Reconcile usage log group"
+  }
+}

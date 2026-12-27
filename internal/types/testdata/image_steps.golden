@@ -1,0 +1,39 @@
+{
+  "labels": {
+    "aws.image.ami.deregister": "Deregister built launch image",
+    "aws.image.delete.complete": "Complete image deletion",
+    "aws.image.delete.start": "Start image deletion",
+    "aws.image.s3.purge": "Purge build artifacts from S3"
+  },
+  "metadata": {
+    "aws.image.ami.deregister": {
+      "group": "ami",
+      "order": 1,
+      "visible": true
+    },
+    "aws.image.delete.complete": {
+      "group": "lifecycle",
+      "order": 999,
+      "visible": false
+    },
+    "aws.image.delete.start": {
+      "group": "lifecycle",
+      "order": 1,
+      "visible": false
+    },
+    "aws.image.s3.purge": {
+      "group": "s3",
+      "order": 1,
+      "visible": true
+    }
+  },
+  "orders": {
+    "AWSImageDeleteStepOrder": [
+      "aws.image.delete.start",
+      "aws.image.ami.deregister",
+      "aws.image.s3.purge",
+      "aws.image.delete.complete"
+    ]
+  },
+  "update_labels": {}
+}

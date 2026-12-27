@@ -1,0 +1,1 @@
+for i in $(seq 1 50); do curl -fsS --max-time 2 http://127.0.0.1:9199/auth-revision 2>/dev/null | python3 -c 'import json,sys; sys.exit(0 if json.load(sys.stdin)["revision"] == %d else 1)' 2>/dev/null && exit 0; sleep 2; done; exit 1

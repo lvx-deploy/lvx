@@ -1,0 +1,15 @@
+LVX Deploy Plan
+demo (prj-test)
+
+Order of Operations
+
+  1/2 Create network foundation
+  2/2 Create service api (srv-test1234)
+
+Result: PENDING (2 operations)
+
+(ℹ) Services do not create public ALB routes. LVX Deploy uses a temporary internal route for health checks. Add an endpoint to expose a service URL.
+
+<!> No network edge configured. New Service deployments will fail until you run `lvx network edge add`
+
+Run `lvx deploy` to apply these changes

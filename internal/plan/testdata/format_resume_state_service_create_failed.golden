@@ -1,0 +1,17 @@
+LVX Deploy Plan
+demo (prj-test)
+
+Order of Operations
+
+No operations to perform
+
+Result: NO CHANGES (0 operations)
+
+Resume State
+
+  Service "tiny-s" - create failed, stopped at: Wait for inference server (usually 5-10 min with built launch image)
+    Error: service startup aborted
+
+    Resources preserved:
+    • asg (lvx-srv-zrwkwsny)
+    • iam_role

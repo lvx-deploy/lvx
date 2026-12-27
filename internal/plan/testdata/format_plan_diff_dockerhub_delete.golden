@@ -1,0 +1,7 @@
+  Delete Docker Hub credential
+
+    credentials:
+  -   docker_hub:
+  -     username: dockeruser
+  +   docker_hub: {}
+      hugging_face: {}

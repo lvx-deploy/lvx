@@ -1,0 +1,6 @@
+  Delete network foundation
+
+    foundation:
+  ~   enabled: true -> false
+      cidr: 10.77.0.0/16
+      zone_count: 2

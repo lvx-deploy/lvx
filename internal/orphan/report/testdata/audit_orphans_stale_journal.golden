@@ -1,0 +1,28 @@
+LVX Deploy Audit
+demo (prj-test) • AWS us-west-2 (123456789012)
+
+Orphaned Resources
+
+╭────────────┬─────────────┬───────────────────────────────────────────────────────────────────╮
+│COMPONENT ID│RESOURCE TYPE│RESOURCE ID                                                        │
+├────────────┼─────────────┼───────────────────────────────────────────────────────────────────┤
+│srv-leak001 │target_group │arn:aws:elasticloadbalancing:us-west-2:123:targetgroup/lvx-leak/abc│
+╰────────────┴─────────────┴───────────────────────────────────────────────────────────────────╯
+
+Stale Journal References
+
+Found 1 stale journal reference (state journal points at AWS resources that are gone):
+
+╭──────────────────┬────────────┬───────────────────╮
+│COMPONENT ID      │RESOURCE KEY│REFERENCE          │
+├──────────────────┼────────────┼───────────────────┤
+│network (prj-test)│nat_eip_0   │eipalloc-stale00001│
+╰──────────────────┴────────────┴───────────────────╯
+
+Result: 1 orphaned resource found (1 stale journal reference, 64 scanned)
+
+Next Steps
+
+Run `lvx project prune` to delete all orphaned resources in us-west-2 (Warning: do not use if you have multiple LVX Deploy projects in the same region)
+
+Run `lvx deploy` to reconcile journal state with AWS (no changes are applied by audit)

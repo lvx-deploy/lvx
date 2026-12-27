@@ -1,0 +1,5 @@
+  Delete model
+
+  - name: weights
+  - id: mdl-test1234
+  - ref: Qwen/Qwen-Image-2.1

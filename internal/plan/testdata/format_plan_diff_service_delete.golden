@@ -1,0 +1,13 @@
+  Delete service
+
+  - name: api
+  - id: srv-test0001
+  - image_id: img-test0001
+  - tensor_parallel_size: 1
+  - scaling:
+  -   min_instances: 1
+  -   max_instances: 1
+  - logging:
+  -   usage:
+  -     enabled: true
+  -     retention_days: 7

@@ -1,0 +1,7 @@
+  Delete endpoint
+
+  - name: public
+  - id: ept-test0001
+  - service_id: srv-test0001
+  - hostname: ""
+  - path_prefix: /v1

@@ -1,0 +1,14 @@
+LVX Deploy Plan
+demo (prj-test)
+
+Order of Operations
+
+  1/3 Create service tinysrv (srv-test)
+  2/3 Create endpoint tinysrv (ept-test)
+  3/3 Create key tinysrv (key-test)
+
+Result: PENDING (3 operations)
+
+(ℹ) Services do not create public ALB routes. LVX Deploy uses a temporary internal route for health checks. Add an endpoint to expose a service URL.
+
+Run `lvx deploy` to apply these changes

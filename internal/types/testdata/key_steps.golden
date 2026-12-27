@@ -1,0 +1,68 @@
+{
+  "labels": {
+    "aws.key.delete.complete": "Complete key deletion",
+    "aws.key.delete.start": "Start key deletion",
+    "aws.key.deploy.complete": "Complete key deployment",
+    "aws.key.deploy.start": "Start key deployment",
+    "aws.key.secret.delete": "Delete API key secret",
+    "aws.key.secret.ensure": "Store API key in Secrets Manager",
+    "aws.key.secret.rotate": "Rotate API key in Secrets Manager",
+    "aws.key.verify_endpoint": "Verify linked endpoint is ACTIVE"
+  },
+  "metadata": {
+    "aws.key.delete.complete": {
+      "group": "lifecycle",
+      "order": 999,
+      "visible": false
+    },
+    "aws.key.delete.start": {
+      "group": "lifecycle",
+      "order": 1,
+      "visible": false
+    },
+    "aws.key.deploy.complete": {
+      "group": "lifecycle",
+      "order": 999,
+      "visible": false
+    },
+    "aws.key.deploy.start": {
+      "group": "lifecycle",
+      "order": 1,
+      "visible": false
+    },
+    "aws.key.secret.delete": {
+      "group": "secret",
+      "order": 1,
+      "visible": true
+    },
+    "aws.key.secret.ensure": {
+      "group": "secret",
+      "order": 2,
+      "visible": true
+    },
+    "aws.key.secret.rotate": {
+      "group": "secret",
+      "order": 2,
+      "visible": true
+    },
+    "aws.key.verify_endpoint": {
+      "group": "secret",
+      "order": 1,
+      "visible": true
+    }
+  },
+  "orders": {
+    "AWSKeyDeleteStepOrder": [
+      "aws.key.delete.start",
+      "aws.key.secret.delete",
+      "aws.key.delete.complete"
+    ],
+    "AWSKeyDeployStepOrder": [
+      "aws.key.deploy.start",
+      "aws.key.verify_endpoint",
+      "aws.key.secret.ensure",
+      "aws.key.deploy.complete"
+    ]
+  },
+  "update_labels": {}
+}

@@ -1,0 +1,16 @@
+LVX Deploy Plan
+demo (prj-test)
+
+Order of Operations
+
+  1/2 Upload lvx-auth sidecar binaries to project storage
+  2/2 Build image tinyll (img-1)
+
+Result: PENDING (2 operations)
+
+Resume State
+
+  Image "tinyll" (img-1) - build failed
+    Error: RunInstances failed: InsufficientInstanceCapacity
+
+Run `lvx deploy` to retry the image build

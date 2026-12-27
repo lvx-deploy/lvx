@@ -1,0 +1,21 @@
+LVX Deploy Preflight
+demo (prj-test) • AWS us-west-2
+
+Authentication
+[✓] OK   Identity                                                         sts:GetCallerIdentity
+
+Cloud bootstrap
+<!> WARN Operator Role Config                                             plan lists roles not in bootstrap state
+<!> WARN Deploy Permissions                                               missing s3:ListBucket on project bucket
+
+Fixes
+
+1. Operator Role Config
+
+    Run `lvx project bootstrap` with --operator-role or edit provider.aws.operator_roles.
+
+2. Deploy Permissions
+
+    Check the automation role permissions for the project bucket.
+
+Result: ISSUES (failures = 0, warnings = 2)

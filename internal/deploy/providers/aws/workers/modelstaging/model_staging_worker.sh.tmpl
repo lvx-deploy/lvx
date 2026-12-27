@@ -1,0 +1,68 @@
+#!/bin/bash
+
+export LVX_STAGING_BUCKET={{ .Bucket | shellQuote }}
+export LVX_QUEUE_KEY={{ .QueueKey | shellQuote }}
+export LVX_REGION={{ .Region | shellQuote }}
+export LVX_PROJECT_ID={{ .ProjectID | shellQuote }}
+export LVX_WORKER_ID={{ .WorkerID | shellQuote }}
+{{- if .HFSecretARN }}
+export HUGGING_FACE_TOKEN=$(aws secretsmanager get-secret-value \
+  --secret-id {{ .HFSecretARN | shellQuote }} \
+  --query SecretString \
+  --output text \
+  --region "$LVX_REGION")
+{{- end }}
+export LVX_LOG_GROUP={{ .LogGroupName | shellQuote }}
+export LVX_LOG_STREAM={{ .LogStreamName | shellQuote }}
+
+exec > /var/log/lvx-staging.log 2>&1
+
+INSTANCE_ID=""
+for _i in 1 2 3 4 5; do
+  TOKEN=$(curl -sf -X PUT 'http://169.254.169.254/latest/api/token' \
+    -H 'X-aws-ec2-metadata-token-ttl-seconds: 60') && \
+  INSTANCE_ID=$(curl -sf -H "X-aws-ec2-metadata-token: $TOKEN" \
+    http://169.254.169.254/latest/meta-data/instance-id) && \
+  break || sleep 3
+done
+echo "[$(date -u +%H:%M:%S)] instance: ${INSTANCE_ID:-unknown}"
+
+# Ensure the CloudWatch log group and stream exist before any cw_log calls.
+# The CLI pre-creates them, but the instance may boot before that completes.
+# create-log-group / create-log-stream are idempotent: ResourceAlreadyExistsException
+# is suppressed by || true.
+if [[ -n "${LVX_LOG_GROUP:-}" && -n "${LVX_LOG_STREAM:-}" ]]; then
+  aws logs create-log-group \
+    --log-group-name "$LVX_LOG_GROUP" \
+    --region "$LVX_REGION" 2>/dev/null || true
+  aws logs create-log-stream \
+    --log-group-name "$LVX_LOG_GROUP" \
+    --log-stream-name "$LVX_LOG_STREAM" \
+    --region "$LVX_REGION" 2>/dev/null || true
+fi
+
+cw_log() {
+  local level="$1" event="$2" msg="$3"
+  [[ -z "${LVX_LOG_GROUP:-}" || -z "${LVX_LOG_STREAM:-}" ]] && return 0
+  LVX_CW_ATTEMPTS=1 LVX_CW_TIMEOUT_SECONDS=10 \
+    python3 - "$level" "$event" "$msg" <<'PY' || true
+{{ .CloudWatchLogPython -}}
+PY
+}
+cw_log info worker.boot 'instance starting'
+cw_log info imds.success "instance_id=${INSTANCE_ID}"
+
+set -euo pipefail
+
+trap 'ec=$?; cw_log info worker.exit "ec=${ec}"; \
+  [[ -n "${INSTANCE_ID:-}" ]] && \
+  aws ec2 terminate-instances \
+    --instance-ids "$INSTANCE_ID" \
+    --region "$LVX_REGION" || true' EXIT
+
+cw_log info python.start 'launching python worker'
+python3 - <<'PYEOF'
+{{ .PythonScript -}}
+PYEOF
+
+echo "[$(date -u +%H:%M:%S)] project staging worker done"

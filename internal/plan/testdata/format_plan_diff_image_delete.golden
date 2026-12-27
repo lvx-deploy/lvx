@@ -1,0 +1,8 @@
+  Delete image
+
+  - name: bundle
+  - id: img-test1234
+  - model_id: mdl-test1234
+  - instance_type: g5.xlarge
+  - resolved:
+  -   bundle_name: bundle

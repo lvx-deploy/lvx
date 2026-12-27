@@ -1,0 +1,8 @@
+Cascade delete:
+
+  service: api (srv-1)
+  project: demo (prj-test)
+
+Planned but not yet deployed (will be removed from plan):
+
+  model: tiny (mdl-1)

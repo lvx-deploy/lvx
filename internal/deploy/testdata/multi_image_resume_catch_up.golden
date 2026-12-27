@@ -1,0 +1,23 @@
+Building Images
+
+Catching up on completed build steps from the worker
+
+In-progress image build: alpha (img-alpha)…
+  [✓] alpha (img-alpha): 1/12 Booting image build worker (i-worker-a)
+  [✓] alpha (img-alpha): 2/12 Pulling runtime image
+  [✓] alpha (img-alpha): 7/12 Starting inference container
+  [ ] alpha (img-alpha): 8/12 Waiting for health check
+
+Catching up on completed build steps from the worker
+
+In-progress image build: beta (img-beta)…
+  [✓] beta (img-beta): 1/12 Booting image build worker (i-worker-b)
+  [ ] beta (img-beta): 2/12 Pulling runtime image
+
+0s elapsed
+
+(ℹ) Press [enter] to continue without waiting for the build; re-run `lvx deploy` to resume watching progress
+
+12:00:45  [✓] Completed image build: alpha (img-alpha)  45s
+  [✓] beta (img-beta): 2/12 Pulling runtime image
+  [ ] beta (img-beta): 4/12 Copying staged model onto build worker for bake

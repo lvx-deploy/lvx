@@ -1,0 +1,126 @@
+{
+  "labels": {
+    "aws.endpoint.certificate.release": "Release TLS certificate if unused",
+    "aws.endpoint.certificate.request": "Request TLS certificate",
+    "aws.endpoint.certificate.wait_validation": "Wait for certificate DNS validation",
+    "aws.endpoint.delete.complete": "Complete endpoint deletion",
+    "aws.endpoint.delete.start": "Start endpoint deletion",
+    "aws.endpoint.deploy.complete": "Complete endpoint deployment",
+    "aws.endpoint.deploy.start": "Start endpoint deployment",
+    "aws.endpoint.dns.verify": "Verify endpoint DNS",
+    "aws.endpoint.listener.https.ensure": "Configure HTTPS listener",
+    "aws.endpoint.listener_rule.create": "Create ALB listener rule",
+    "aws.endpoint.listener_rule.delete": "Delete ALB listener rule",
+    "aws.endpoint.listener_rule.retarget": "Retarget ALB listener rule",
+    "aws.endpoint.url.record": "Record endpoint URL",
+    "aws.endpoint.verify_service": "Verify linked service"
+  },
+  "metadata": {
+    "aws.endpoint.certificate.release": {
+      "group": "tls",
+      "order": 1,
+      "visible": true
+    },
+    "aws.endpoint.certificate.request": {
+      "group": "tls",
+      "order": 1,
+      "visible": true
+    },
+    "aws.endpoint.certificate.wait_validation": {
+      "group": "tls",
+      "order": 2,
+      "visible": true
+    },
+    "aws.endpoint.delete.complete": {
+      "group": "lifecycle",
+      "order": 999,
+      "visible": false
+    },
+    "aws.endpoint.delete.start": {
+      "group": "lifecycle",
+      "order": 1,
+      "visible": false
+    },
+    "aws.endpoint.deploy.complete": {
+      "group": "lifecycle",
+      "order": 999,
+      "visible": false
+    },
+    "aws.endpoint.deploy.start": {
+      "group": "lifecycle",
+      "order": 1,
+      "visible": false
+    },
+    "aws.endpoint.dns.verify": {
+      "group": "dns",
+      "order": 1,
+      "visible": true
+    },
+    "aws.endpoint.listener.https.ensure": {
+      "group": "tls",
+      "order": 3,
+      "visible": true
+    },
+    "aws.endpoint.listener_rule.create": {
+      "group": "routing",
+      "order": 2,
+      "visible": true
+    },
+    "aws.endpoint.listener_rule.delete": {
+      "group": "routing",
+      "order": 1,
+      "visible": true
+    },
+    "aws.endpoint.listener_rule.retarget": {
+      "group": "routing",
+      "order": 3,
+      "visible": true
+    },
+    "aws.endpoint.url.record": {
+      "group": "routing",
+      "order": 4,
+      "visible": true
+    },
+    "aws.endpoint.verify_service": {
+      "group": "routing",
+      "order": 1,
+      "visible": true
+    }
+  },
+  "orders": {
+    "AWSEndpointDeleteStepOrder": [
+      "aws.endpoint.delete.start",
+      "aws.endpoint.listener_rule.delete",
+      "aws.endpoint.certificate.release",
+      "aws.endpoint.delete.complete"
+    ],
+    "AWSEndpointDeployStepOrder": [
+      "aws.endpoint.deploy.start",
+      "aws.endpoint.verify_service",
+      "aws.endpoint.certificate.request",
+      "aws.endpoint.certificate.wait_validation",
+      "aws.endpoint.listener.https.ensure",
+      "aws.endpoint.listener_rule.create",
+      "aws.endpoint.listener_rule.retarget",
+      "aws.endpoint.dns.verify",
+      "aws.endpoint.url.record",
+      "aws.endpoint.deploy.complete"
+    ],
+    "AWSEndpointHTTPDeployStepOrder": [
+      "aws.endpoint.deploy.start",
+      "aws.endpoint.verify_service",
+      "aws.endpoint.listener_rule.create",
+      "aws.endpoint.listener_rule.retarget",
+      "aws.endpoint.url.record",
+      "aws.endpoint.deploy.complete"
+    ]
+  },
+  "update_labels": {
+    "aws.endpoint.deploy.complete": "Complete endpoint update",
+    "aws.endpoint.deploy.start": "Start endpoint update",
+    "aws.endpoint.listener_rule.create": "Update ALB listener rule",
+    "aws.endpoint.listener_rule.retarget": "Retarget ALB listener rule",
+    "aws.endpoint.url.record": "Record endpoint URL",
+    "aws.endpoint.verify_service": "Verify linked service"
+  }
+}

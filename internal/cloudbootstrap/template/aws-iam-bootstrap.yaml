@@ -1,0 +1,723 @@
+AWSTemplateFormatVersion: "2010-09-09"
+Description: LVX Deploy bootstrap IAM - automation role (CLI) and session role (EC2 SSM) per project.
+
+Parameters:
+  ProjectID:
+    Type: String
+    Description: LVX Deploy project ID (e.g. prj-abc12345)
+    AllowedPattern: "^prj-[a-z0-9]{8}$"
+  OperatorRoleArns:
+    Type: CommaDelimitedList
+    Description: IAM principal ARNs that may assume the automation role (shared team operators)
+  AWSRegion:
+    Type: String
+    Description: AWS region configured for the project
+  BootstrapTemplateVersion:
+    Type: String
+    Default: "32"
+    Description: Revision of the IAM bootstrap template used by LVX Deploy for this project.
+
+  RuntimeCacheLifecyclePolicy:
+    Type: String
+    Description: Lifecycle policy for runtime pull-through cache repositories.
+
+Resources:
+  RuntimeCacheRepositoryTemplate:
+    Type: AWS::ECR::RepositoryCreationTemplate
+    Properties:
+      Prefix: !Sub "lvx-deploy/${ProjectID}/rt"
+      Description: !Sub "LVX Deploy runtime cache for ${ProjectID}"
+      AppliedFor:
+        - PULL_THROUGH_CACHE
+      LifecyclePolicy: !Ref RuntimeCacheLifecyclePolicy
+
+  LvxDeployBoundaryPolicy:
+    Type: AWS::IAM::ManagedPolicy
+    Properties:
+      ManagedPolicyName: !Sub "LvxDeployBoundary-${ProjectID}"
+      Description: !Sub "LVX Deploy permissions boundary for project ${ProjectID}"
+      PolicyDocument:
+        Version: "2012-10-17"
+        Statement:
+          - Sid: DenyAutomationRoleSelfEscalation
+            Effect: Deny
+            Action:
+              - iam:PutRolePolicy
+              - iam:DeleteRolePolicy
+              - iam:AttachRolePolicy
+              - iam:DetachRolePolicy
+              - iam:PutRolePermissionsBoundary
+              - iam:DeleteRolePermissionsBoundary
+              - iam:UpdateAssumeRolePolicy
+              - iam:DeleteRole
+            Resource: !Sub "arn:aws:iam::${AWS::AccountId}:role/LvxDeployAutomationRole-${ProjectID}"
+          - Sid: STSBaseline
+            Effect: Allow
+            Action:
+              - sts:GetCallerIdentity
+            Resource: "*"
+          - Sid: IAMProjectScope
+            Effect: Allow
+            Action: iam:*
+            Resource:
+              - !Sub "arn:aws:iam::${AWS::AccountId}:role/LvxDeployAutomationRole-${ProjectID}"
+              - !Sub "arn:aws:iam::${AWS::AccountId}:role/lvx-${ProjectID}-*"
+              - !Sub "arn:aws:iam::${AWS::AccountId}:role/LvxDeploySessionRole-${ProjectID}"
+              - !Sub "arn:aws:iam::${AWS::AccountId}:instance-profile/lvx-${ProjectID}-*"
+              - !Sub "arn:aws:iam::${AWS::AccountId}:instance-profile/LvxDeploySessionProfile-${ProjectID}"
+          - Sid: EC2Describe
+            Effect: Allow
+            Action:
+              - ec2:Describe*
+            Resource: "*"
+          - Sid: EC2ServiceQuotasRead
+            Effect: Allow
+            Action:
+              - servicequotas:GetServiceQuota
+              - servicequotas:GetAWSDefaultServiceQuota
+              - servicequotas:ListServiceQuotas
+              - servicequotas:ListAWSDefaultServiceQuotas
+            Resource: "*"
+          - Sid: EC2RegionalNetworkMutate
+            Effect: Allow
+            Action:
+              - ec2:AssociateRouteTable
+              - ec2:DisassociateRouteTable
+              - ec2:CreateRoute
+              - ec2:DeleteRoute
+              - ec2:DeleteRouteTable
+              - ec2:DeleteSubnet
+              - ec2:ModifySubnetAttribute
+              - ec2:AttachInternetGateway
+              - ec2:DetachInternetGateway
+              - ec2:DeleteInternetGateway
+              - ec2:DeleteVpc
+              - ec2:DeleteSecurityGroup
+              - ec2:RevokeSecurityGroupIngress
+              - ec2:RevokeSecurityGroupEgress
+              - ec2:DeleteNatGateway
+              - ec2:ReleaseAddress
+              - ec2:CreateTags
+            Resource:
+              - !Sub "arn:aws:ec2:${AWSRegion}:${AWS::AccountId}:vpc/*"
+              - !Sub "arn:aws:ec2:${AWSRegion}:${AWS::AccountId}:subnet/*"
+              - !Sub "arn:aws:ec2:${AWSRegion}:${AWS::AccountId}:route-table/*"
+              - !Sub "arn:aws:ec2:${AWSRegion}:${AWS::AccountId}:internet-gateway/*"
+              - !Sub "arn:aws:ec2:${AWSRegion}:${AWS::AccountId}:natgateway/*"
+              - !Sub "arn:aws:ec2:${AWSRegion}:${AWS::AccountId}:security-group/*"
+              - !Sub "arn:aws:ec2:${AWSRegion}:${AWS::AccountId}:elastic-ip/*"
+          - Sid: EC2RunInstancesDeps
+            Effect: Allow
+            Action:
+              - ec2:RunInstances
+            Resource:
+              - !Sub "arn:aws:ec2:${AWSRegion}:${AWS::AccountId}:subnet/*"
+              - !Sub "arn:aws:ec2:${AWSRegion}:${AWS::AccountId}:network-interface/*"
+              - !Sub "arn:aws:ec2:${AWSRegion}:${AWS::AccountId}:volume/*"
+              - !Sub "arn:aws:ec2:${AWSRegion}:${AWS::AccountId}:security-group/*"
+              - !Sub "arn:aws:ec2:${AWSRegion}::image/*"
+              - !Sub "arn:aws:ec2:${AWSRegion}:${AWS::AccountId}:key-pair/*"
+              - !Sub "arn:aws:ec2:${AWSRegion}:${AWS::AccountId}:launch-template/*"
+          - Sid: EC2RunInstancesTagged
+            Effect: Allow
+            Action:
+              - ec2:RunInstances
+            Resource:
+              - !Sub "arn:aws:ec2:${AWSRegion}:${AWS::AccountId}:instance/*"
+            Condition:
+              StringEquals:
+                aws:RequestTag/lvx-deploy:managed: "true"
+                aws:RequestTag/lvx-deploy:project_id: !Ref ProjectID
+          - Sid: EC2CreateTagged
+            Effect: Allow
+            Action: ec2:*
+            Resource: "*"
+            Condition:
+              StringEquals:
+                aws:RequestTag/lvx-deploy:managed: "true"
+                aws:RequestTag/lvx-deploy:project_id: !Ref ProjectID
+          - Sid: EC2ManageTagged
+            Effect: Allow
+            Action: ec2:*
+            Resource: "*"
+            Condition:
+              StringEquals:
+                aws:ResourceTag/lvx-deploy:managed: "true"
+                aws:ResourceTag/lvx-deploy:project_id: !Ref ProjectID
+          - Sid: AutoScaling
+            Effect: Allow
+            Action: autoscaling:*
+            Resource: "*"
+          - Sid: ELBv2
+            Effect: Allow
+            Action: elasticloadbalancing:*
+            Resource: "*"
+          - Sid: WAFv2
+            Effect: Allow
+            Action: wafv2:*
+            Resource: "*"
+          - Sid: S3ProjectBucket
+            Effect: Allow
+            Action: s3:*
+            Resource:
+              - !Sub "arn:aws:s3:::lvx-deploy-${AWS::AccountId}-${AWSRegion}-${ProjectID}"
+              - !Sub "arn:aws:s3:::lvx-deploy-${AWS::AccountId}-${AWSRegion}-${ProjectID}/*"
+          - Sid: SecretsManagerProject
+            Effect: Allow
+            Action: secretsmanager:*
+            Resource:
+              - !Sub "arn:aws:secretsmanager:${AWSRegion}:${AWS::AccountId}:secret:lvx-deploy/${ProjectID}/*"
+              - !Sub "arn:aws:secretsmanager:${AWSRegion}:${AWS::AccountId}:secret:ecr-pullthroughcache/lvx-deploy/${ProjectID}/*"
+          - Sid: ECR
+            Effect: Allow
+            Action: ecr:*
+            Resource: "*"
+          - Sid: ACM
+            Effect: Allow
+            Action: acm:*
+            Resource: "*"
+          - Sid: CloudWatchLogsProject
+            Effect: Allow
+            Action: logs:*
+            Resource:
+              - !Sub "arn:aws:logs:${AWSRegion}:${AWS::AccountId}:log-group:/lvx-deploy/${ProjectID}*"
+              - !Sub "arn:aws:logs:${AWSRegion}:${AWS::AccountId}:log-group:/lvx-deploy/${ProjectID}/*:log-stream:*"
+              - !Sub "arn:aws:logs:${AWSRegion}:${AWS::AccountId}:log-group:*"
+          - Sid: SSMAuthReloadInstances
+            Effect: Allow
+            Action:
+              - ssm:SendCommand
+            Resource:
+              - !Sub "arn:aws:ec2:${AWSRegion}:${AWS::AccountId}:instance/*"
+            Condition:
+              StringEquals:
+                aws:ResourceTag/lvx-deploy:managed: "true"
+                aws:ResourceTag/lvx-deploy:project_id: !Ref ProjectID
+          - Sid: SSMAuthReloadDocument
+            Effect: Allow
+            Action:
+              - ssm:SendCommand
+            Resource:
+              - !Sub "arn:aws:ssm:${AWSRegion}::document/AWS-RunShellScript"
+          - Sid: SSMAuthReloadStatus
+            Effect: Allow
+            Action: ssm:GetCommandInvocation
+            Resource: "*"
+
+  LvxDeployPolicyCore:
+    Type: AWS::IAM::ManagedPolicy
+    Properties:
+      ManagedPolicyName: !Sub "LvxDeployPolicyCore-${ProjectID}"
+      Description: !Sub "LVX Deploy IAM/STS permissions for project ${ProjectID}"
+      PolicyDocument:
+        Version: "2012-10-17"
+        Statement:
+          - Sid: STSBaseline
+            Effect: Allow
+            Action:
+              - sts:GetCallerIdentity
+            Resource: "*"
+          - Sid: IAMSessionRolesManage
+            Effect: Allow
+            Action:
+              - iam:CreateRole
+              - iam:DeleteRole
+              - iam:GetRole
+              - iam:TagRole
+              - iam:UntagRole
+              - iam:ListRoleTags
+              - iam:PutRolePolicy
+              - iam:DeleteRolePolicy
+              - iam:GetRolePolicy
+              - iam:ListRolePolicies
+              - iam:AttachRolePolicy
+              - iam:DetachRolePolicy
+              - iam:ListAttachedRolePolicies
+              - iam:CreateInstanceProfile
+              - iam:DeleteInstanceProfile
+              - iam:GetInstanceProfile
+              - iam:TagInstanceProfile
+              - iam:UntagInstanceProfile
+              - iam:ListInstanceProfileTags
+              - iam:AddRoleToInstanceProfile
+              - iam:RemoveRoleFromInstanceProfile
+              - iam:ListInstanceProfilesForRole
+              - iam:PassRole
+            Resource:
+              - !Sub "arn:aws:iam::${AWS::AccountId}:role/LvxDeployAutomationRole-${ProjectID}"
+              - !Sub "arn:aws:iam::${AWS::AccountId}:role/lvx-${ProjectID}-*"
+              - !Sub "arn:aws:iam::${AWS::AccountId}:role/LvxDeploySessionRole-${ProjectID}"
+              - !Sub "arn:aws:iam::${AWS::AccountId}:instance-profile/lvx-${ProjectID}-*"
+              - !Sub "arn:aws:iam::${AWS::AccountId}:instance-profile/LvxDeploySessionProfile-${ProjectID}"
+
+  LvxDeployPolicyNetwork:
+    Type: AWS::IAM::ManagedPolicy
+    Properties:
+      ManagedPolicyName: !Sub "LvxDeployPolicyNetwork-${ProjectID}"
+      Description: !Sub "LVX Deploy network/instance permissions for project ${ProjectID}"
+      PolicyDocument:
+        Version: "2012-10-17"
+        Statement:
+          - Sid: EC2Describe
+            Effect: Allow
+            Action:
+              - ec2:Describe*
+            Resource: "*"
+          - Sid: EC2ServiceQuotasRead
+            Effect: Allow
+            Action:
+              - servicequotas:GetServiceQuota
+              - servicequotas:GetAWSDefaultServiceQuota
+              - servicequotas:ListServiceQuotas
+              - servicequotas:ListAWSDefaultServiceQuotas
+            Resource: "*"
+          - Sid: EC2RegionalNetworkMutate
+            Effect: Allow
+            Action:
+              - ec2:AssociateRouteTable
+              - ec2:DisassociateRouteTable
+              - ec2:CreateRoute
+              - ec2:DeleteRoute
+              - ec2:DeleteRouteTable
+              - ec2:DeleteSubnet
+              - ec2:ModifySubnetAttribute
+              - ec2:AttachInternetGateway
+              - ec2:DetachInternetGateway
+              - ec2:DeleteInternetGateway
+              - ec2:DeleteVpc
+              - ec2:DeleteSecurityGroup
+              - ec2:RevokeSecurityGroupIngress
+              - ec2:RevokeSecurityGroupEgress
+              - ec2:DeleteNatGateway
+              - ec2:ReleaseAddress
+              - ec2:CreateTags
+            Resource:
+              - !Sub "arn:aws:ec2:${AWSRegion}:${AWS::AccountId}:vpc/*"
+              - !Sub "arn:aws:ec2:${AWSRegion}:${AWS::AccountId}:subnet/*"
+              - !Sub "arn:aws:ec2:${AWSRegion}:${AWS::AccountId}:route-table/*"
+              - !Sub "arn:aws:ec2:${AWSRegion}:${AWS::AccountId}:internet-gateway/*"
+              - !Sub "arn:aws:ec2:${AWSRegion}:${AWS::AccountId}:natgateway/*"
+              - !Sub "arn:aws:ec2:${AWSRegion}:${AWS::AccountId}:security-group/*"
+              - !Sub "arn:aws:ec2:${AWSRegion}:${AWS::AccountId}:elastic-ip/*"
+          - Sid: EC2RunInstancesDeps
+            Effect: Allow
+            Action:
+              - ec2:RunInstances
+            Resource:
+              - !Sub "arn:aws:ec2:${AWSRegion}:${AWS::AccountId}:subnet/*"
+              - !Sub "arn:aws:ec2:${AWSRegion}:${AWS::AccountId}:network-interface/*"
+              - !Sub "arn:aws:ec2:${AWSRegion}:${AWS::AccountId}:volume/*"
+              - !Sub "arn:aws:ec2:${AWSRegion}:${AWS::AccountId}:security-group/*"
+              - !Sub "arn:aws:ec2:${AWSRegion}::image/*"
+              - !Sub "arn:aws:ec2:${AWSRegion}:${AWS::AccountId}:key-pair/*"
+              - !Sub "arn:aws:ec2:${AWSRegion}:${AWS::AccountId}:launch-template/*"
+          - Sid: EC2RunInstancesTagged
+            Effect: Allow
+            Action:
+              - ec2:RunInstances
+            Resource:
+              - !Sub "arn:aws:ec2:${AWSRegion}:${AWS::AccountId}:instance/*"
+            Condition:
+              StringEquals:
+                aws:RequestTag/lvx-deploy:managed: "true"
+                aws:RequestTag/lvx-deploy:project_id: !Ref ProjectID
+          - Sid: EC2CreateTagged
+            Effect: Allow
+            Action:
+              - ec2:CreateVpc
+              - ec2:CreateSubnet
+              - ec2:CreateInternetGateway
+              - ec2:CreateRouteTable
+              - ec2:CreateSecurityGroup
+              - ec2:CreateLaunchTemplate
+              - ec2:CreateLaunchTemplateVersion
+              - ec2:CreateTags
+              - ec2:AllocateAddress
+              - ec2:CreateNatGateway
+              - ec2:CreateImage
+            Resource: "*"
+            Condition:
+              StringEquals:
+                aws:RequestTag/lvx-deploy:managed: "true"
+                aws:RequestTag/lvx-deploy:project_id: !Ref ProjectID
+          - Sid: EC2ManageTagged
+            Effect: Allow
+            Action:
+              - ec2:CreateSubnet
+              - ec2:CreateRouteTable
+              - ec2:CreateSecurityGroup
+              - ec2:CreateRoute
+              - ec2:AssociateRouteTable
+              - ec2:CreateTags
+              - ec2:ModifySubnetAttribute
+              - ec2:AuthorizeSecurityGroupIngress
+              - ec2:AuthorizeSecurityGroupEgress
+              - ec2:RevokeSecurityGroupIngress
+              - ec2:RevokeSecurityGroupEgress
+              - ec2:RunInstances
+              - ec2:TerminateInstances
+              - ec2:ModifyVpcAttribute
+              - ec2:AttachInternetGateway
+              - ec2:DeleteVpc
+              - ec2:DeleteSubnet
+              - ec2:DetachInternetGateway
+              - ec2:DeleteInternetGateway
+              - ec2:DeleteRouteTable
+              - ec2:DeleteRoute
+              - ec2:DisassociateRouteTable
+              - ec2:DeleteSecurityGroup
+              - ec2:CreateLaunchTemplateVersion
+              - ec2:DeleteLaunchTemplate
+              - ec2:DeleteLaunchTemplateVersions
+              - ec2:ReleaseAddress
+              - ec2:CreateNatGateway
+              - ec2:DeleteNatGateway
+              - ec2:DeregisterImage
+              - ec2:DeleteSnapshot
+              - ec2:ModifyInstanceAttribute
+            Resource: "*"
+            Condition:
+              StringEquals:
+                aws:ResourceTag/lvx-deploy:managed: "true"
+                aws:ResourceTag/lvx-deploy:project_id: !Ref ProjectID
+          - Sid: EC2ProjectImageArtifacts
+            Effect: Allow
+            Action:
+              - ec2:CreateTags
+            Resource:
+              - !Sub "arn:aws:ec2:${AWSRegion}::image/*"
+              - !Sub "arn:aws:ec2:${AWSRegion}:${AWS::AccountId}:snapshot/*"
+            Condition:
+              StringEquals:
+                aws:RequestTag/lvx-deploy:managed: "true"
+                aws:RequestTag/lvx-deploy:project_id: !Ref ProjectID
+          - Sid: AutoScaling
+            Effect: Allow
+            Action:
+              - autoscaling:CreateAutoScalingGroup
+              - autoscaling:UpdateAutoScalingGroup
+              - autoscaling:DeleteAutoScalingGroup
+              - autoscaling:DescribeAutoScalingGroups
+              - autoscaling:DescribeScalingActivities
+              - autoscaling:CreateOrUpdateTags
+              - autoscaling:DeleteTags
+              - autoscaling:SetDesiredCapacity
+              - autoscaling:AttachLoadBalancerTargetGroups
+              - autoscaling:DetachLoadBalancerTargetGroups
+              - autoscaling:PutScalingPolicy
+              - autoscaling:DeletePolicy
+              - autoscaling:DescribePolicies
+            Resource: "*"
+          - Sid: ELBv2Describe
+            Effect: Allow
+            Action:
+              - elasticloadbalancing:Describe*
+            Resource: "*"
+          - Sid: ELBv2RegionalMutate
+            Effect: Allow
+            Action:
+              - elasticloadbalancing:DeleteLoadBalancer
+              - elasticloadbalancing:DeleteTargetGroup
+              - elasticloadbalancing:DeleteListener
+              - elasticloadbalancing:DeleteRule
+              - elasticloadbalancing:DeregisterTargets
+              - elasticloadbalancing:RemoveListenerCertificates
+            Resource: "*"
+          - Sid: ELBv2MutateTagged
+            Effect: Allow
+            Action:
+              - elasticloadbalancing:CreateLoadBalancer
+              - elasticloadbalancing:DeleteLoadBalancer
+              - elasticloadbalancing:CreateTargetGroup
+              - elasticloadbalancing:DeleteTargetGroup
+              - elasticloadbalancing:CreateListener
+              - elasticloadbalancing:DeleteListener
+              - elasticloadbalancing:CreateRule
+              - elasticloadbalancing:DeleteRule
+              - elasticloadbalancing:ModifyListener
+              - elasticloadbalancing:ModifyRule
+              - elasticloadbalancing:ModifyTargetGroup
+              - elasticloadbalancing:ModifyLoadBalancerAttributes
+              - elasticloadbalancing:AddTags
+              - elasticloadbalancing:RemoveTags
+              - elasticloadbalancing:RegisterTargets
+              - elasticloadbalancing:DeregisterTargets
+              - elasticloadbalancing:AddListenerCertificates
+              - elasticloadbalancing:RemoveListenerCertificates
+            Resource: "*"
+            Condition:
+              StringEquals:
+                aws:ResourceTag/lvx-deploy:managed: "true"
+                aws:ResourceTag/lvx-deploy:project_id: !Ref ProjectID
+          - Sid: ELBv2SetWebACL
+            Effect: Allow
+            Action:
+              - elasticloadbalancing:SetWebACL
+            Resource:
+              - !Sub "arn:${AWS::Partition}:elasticloadbalancing:${AWSRegion}:${AWS::AccountId}:loadbalancer/app/lvx-${ProjectID}-*/*"
+          - Sid: ELBv2CreateTagged
+            Effect: Allow
+            Action:
+              - elasticloadbalancing:CreateLoadBalancer
+              - elasticloadbalancing:CreateTargetGroup
+              - elasticloadbalancing:CreateListener
+              - elasticloadbalancing:CreateRule
+            Resource: "*"
+            Condition:
+              StringEquals:
+                aws:RequestTag/lvx-deploy:managed: "true"
+                aws:RequestTag/lvx-deploy:project_id: !Ref ProjectID
+  LvxDeployPolicyPlatform:
+    Type: AWS::IAM::ManagedPolicy
+    Properties:
+      ManagedPolicyName: !Sub "LvxDeployPolicyPlatform-${ProjectID}"
+      Description: !Sub "LVX Deploy storage/platform permissions for project ${ProjectID}"
+      PolicyDocument:
+        Version: "2012-10-17"
+        Statement:
+          - Sid: S3ProjectBucket
+            Effect: Allow
+            Action:
+              - s3:CreateBucket
+              - s3:DeleteBucket
+              - s3:PutBucketTagging
+              - s3:GetBucketTagging
+              - s3:ListBucket
+              - s3:GetObject
+              - s3:PutObject
+              - s3:DeleteObject
+              - s3:DeleteObjects
+              - s3:HeadObject
+              - s3:HeadBucket
+            Resource:
+              - !Sub "arn:aws:s3:::lvx-deploy-${AWS::AccountId}-${AWSRegion}-${ProjectID}"
+              - !Sub "arn:aws:s3:::lvx-deploy-${AWS::AccountId}-${AWSRegion}-${ProjectID}/*"
+          - Sid: SecretsManagerProject
+            Effect: Allow
+            Action:
+              - secretsmanager:CreateSecret
+              - secretsmanager:PutSecretValue
+              - secretsmanager:DeleteSecret
+              - secretsmanager:DescribeSecret
+              - secretsmanager:GetSecretValue
+              - secretsmanager:TagResource
+              - secretsmanager:UntagResource
+            Resource:
+              - !Sub "arn:aws:secretsmanager:${AWSRegion}:${AWS::AccountId}:secret:lvx-deploy/${ProjectID}/*"
+              - !Sub "arn:aws:secretsmanager:${AWSRegion}:${AWS::AccountId}:secret:ecr-pullthroughcache/lvx-deploy/${ProjectID}/*"
+          - Sid: ECR
+            Effect: Allow
+            Action:
+              - ecr:GetAuthorizationToken
+              - ecr:BatchCheckLayerAvailability
+              - ecr:GetDownloadUrlForLayer
+              - ecr:BatchGetImage
+              - ecr:DescribeRepositories
+              - ecr:DescribeImages
+              - ecr:ListImages
+              - ecr:BatchDeleteImage
+              - ecr:DeleteRepository
+              - ecr:DescribePullThroughCacheRules
+              - ecr:CreatePullThroughCacheRule
+              - ecr:UpdatePullThroughCacheRule
+              - ecr:DeletePullThroughCacheRule
+              - ecr:DescribeRepositoryCreationTemplates
+            Resource: "*"
+          - Sid: ECRRuntimeLifecycle
+            Effect: Allow
+            Action:
+              - ecr:GetLifecyclePolicy
+              - ecr:PutLifecyclePolicy
+            Resource: !Sub "arn:aws:ecr:${AWSRegion}:${AWS::AccountId}:repository/lvx-deploy/${ProjectID}/rt/*"
+          - Sid: ACMList
+            Effect: Allow
+            Action:
+              - acm:ListCertificates
+              - acm:ListTagsForCertificate
+            Resource: "*"
+          - Sid: ACMCreate
+            Effect: Allow
+            Action:
+              - acm:RequestCertificate
+              - acm:AddTagsToCertificate
+            Resource: "*"
+            Condition:
+              StringEquals:
+                aws:RequestTag/lvx-deploy:managed: "true"
+                aws:RequestTag/lvx-deploy:project_id: !Ref ProjectID
+          - Sid: ACMManageTagged
+            Effect: Allow
+            Action:
+              - acm:DescribeCertificate
+              - acm:DeleteCertificate
+              - acm:RemoveTagsFromCertificate
+            Resource: "*"
+            Condition:
+              StringEquals:
+                aws:ResourceTag/lvx-deploy:managed: "true"
+                aws:ResourceTag/lvx-deploy:project_id: !Ref ProjectID
+          - Sid: WAFv2Describe
+            Effect: Allow
+            Action:
+              - wafv2:GetWebACL
+              - wafv2:GetWebACLForResource
+              - wafv2:ListWebACLs
+              - wafv2:ListTagsForResource
+            Resource: "*"
+          - Sid: WAFv2Associate
+            Effect: Allow
+            Action:
+              - wafv2:AssociateWebACL
+              - wafv2:DisassociateWebACL
+            Resource: "*"
+          - Sid: WAFv2MutateTagged
+            Effect: Allow
+            Action:
+              - wafv2:UpdateWebACL
+              - wafv2:DeleteWebACL
+              - wafv2:TagResource
+              - wafv2:UntagResource
+            Resource: "*"
+            Condition:
+              StringEquals:
+                aws:ResourceTag/lvx-deploy:managed: "true"
+                aws:ResourceTag/lvx-deploy:project_id: !Ref ProjectID
+          - Sid: WAFv2CreateTagged
+            Effect: Allow
+            Action:
+              - wafv2:CreateWebACL
+              - wafv2:TagResource
+            Resource: "*"
+            Condition:
+              StringEquals:
+                aws:RequestTag/lvx-deploy:managed: "true"
+                aws:RequestTag/lvx-deploy:project_id: !Ref ProjectID
+          - Sid: WAFv2UseManagedRules
+            Effect: Allow
+            Action:
+              - wafv2:CreateWebACL
+              - wafv2:UpdateWebACL
+            Resource:
+              - !Sub "arn:${AWS::Partition}:wafv2:${AWSRegion}:${AWS::AccountId}:regional/managedruleset/*/*"
+          - Sid: CloudWatchLogsProject
+            Effect: Allow
+            Action:
+              - logs:CreateLogGroup
+              - logs:DeleteLogGroup
+              - logs:CreateLogStream
+              - logs:DeleteLogStream
+              - logs:PutLogEvents
+              - logs:PutRetentionPolicy
+              - logs:TagResource
+            Resource:
+              - !Sub "arn:aws:logs:${AWSRegion}:${AWS::AccountId}:log-group:/lvx-deploy/${ProjectID}*"
+              - !Sub "arn:aws:logs:${AWSRegion}:${AWS::AccountId}:log-group:/lvx-deploy/${ProjectID}/*:log-stream:*"
+          - Sid: CloudWatchLogsDescribe
+            Effect: Allow
+            Action:
+              - logs:DescribeLogGroups
+              - logs:DescribeLogStreams
+            Resource:
+              - !Sub "arn:aws:logs:${AWSRegion}:${AWS::AccountId}:log-group:*"
+          - Sid: SSMAuthReloadInstances
+            Effect: Allow
+            Action:
+              - ssm:SendCommand
+            Resource:
+              - !Sub "arn:aws:ec2:${AWSRegion}:${AWS::AccountId}:instance/*"
+            Condition:
+              StringEquals:
+                aws:ResourceTag/lvx-deploy:managed: "true"
+                aws:ResourceTag/lvx-deploy:project_id: !Ref ProjectID
+          - Sid: SSMAuthReloadDocument
+            Effect: Allow
+            Action:
+              - ssm:SendCommand
+            Resource:
+              - !Sub "arn:aws:ssm:${AWSRegion}::document/AWS-RunShellScript"
+          - Sid: SSMAuthReloadStatus
+            Effect: Allow
+            Action: ssm:GetCommandInvocation
+            Resource: "*"
+
+  LvxDeployAutomationRole:
+    Type: AWS::IAM::Role
+    Properties:
+      RoleName: !Sub "LvxDeployAutomationRole-${ProjectID}"
+      Description: !Sub "LVX Deploy automation role (preflight/deploy) for project ${ProjectID}"
+      PermissionsBoundary: !Ref LvxDeployBoundaryPolicy
+      AssumeRolePolicyDocument:
+        Version: "2012-10-17"
+        Statement:
+          - Effect: Allow
+            Principal:
+              AWS: !Ref OperatorRoleArns
+            Action: sts:AssumeRole
+      ManagedPolicyArns:
+        - !Ref LvxDeployPolicyCore
+        - !Ref LvxDeployPolicyNetwork
+        - !Ref LvxDeployPolicyPlatform
+      Tags:
+        - Key: lvx-deploy:managed
+          Value: "true"
+        - Key: lvx-deploy:project_id
+          Value: !Ref ProjectID
+        - Key: lvx-deploy:component
+          Value: project
+        - Key: lvx-deploy:resource
+          Value: automation_role
+        - Key: lvx-deploy:bootstrap_template_version
+          Value: !Ref BootstrapTemplateVersion
+
+  LvxDeploySessionRole:
+    Type: AWS::IAM::Role
+    Properties:
+      RoleName: !Sub "LvxDeploySessionRole-${ProjectID}"
+      Description: !Sub "LVX Deploy EC2 session role (SSM shell access) for project ${ProjectID}"
+      AssumeRolePolicyDocument:
+        Version: "2012-10-17"
+        Statement:
+          - Effect: Allow
+            Principal:
+              Service: ec2.amazonaws.com
+            Action: sts:AssumeRole
+      ManagedPolicyArns:
+        - arn:aws:iam::aws:policy/AmazonSSMManagedInstanceCore
+      Policies:
+        - PolicyName: LvxDeploySessionBaseline
+          PolicyDocument:
+            Version: "2012-10-17"
+            Statement:
+              - Sid: DenyPrivilegeEscalation
+                Effect: Deny
+                Action: iam:*
+                Resource: "*"
+      Tags:
+        - Key: lvx-deploy:managed
+          Value: "true"
+        - Key: lvx-deploy:project_id
+          Value: !Ref ProjectID
+        - Key: lvx-deploy:component
+          Value: project
+        - Key: lvx-deploy:resource
+          Value: session_role
+        - Key: lvx-deploy:bootstrap_template_version
+          Value: !Ref BootstrapTemplateVersion
+
+  LvxDeploySessionProfile:
+    Type: AWS::IAM::InstanceProfile
+    Properties:
+      InstanceProfileName: !Sub "LvxDeploySessionProfile-${ProjectID}"
+      Roles:
+        - !Ref LvxDeploySessionRole
+
+Outputs:
+  AutomationRoleArn:
+    Description: ARN of the LVX Deploy automation role (LvxDeployAutomationRole)
+    Value: !GetAtt LvxDeployAutomationRole.Arn
+  SessionRoleArn:
+    Description: ARN of the LVX Deploy EC2 session role (LvxDeploySessionRole)
+    Value: !GetAtt LvxDeploySessionRole.Arn
+  SessionInstanceProfileArn:
+    Description: ARN of the LVX Deploy session instance profile (LvxDeploySessionProfile)
+    Value: !GetAtt LvxDeploySessionProfile.Arn

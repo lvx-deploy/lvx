@@ -1,0 +1,15 @@
+[✗] Cannot delete project demo (prj-test1234): deployed components remain
+
+Remaining components
+
+  service: api (srv-test1234)
+
+To delete the project, run these commands in order:
+
+go run . service delete api
+
+go run . project delete
+
+Or plan all deletes automatically:
+
+go run . project delete --cascade

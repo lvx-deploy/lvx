@@ -1,0 +1,50 @@
+Model Staging
+
+  No models
+  Worker:  none
+
+Image Build
+
+  recovery-trial         FAILED        img-xvftw3r3
+
+  [✗] Mamba cache allocation failure
+      vLLM requested 256 sequences but had only 241 Mamba cache blocks.
+
+  Configuration
+
+      Model             Qwen/Qwen3.5-9B
+      Runtime           vLLM v0.34.0
+      Instance          g6.2xlarge
+      Runtime arg       max-model-len=8192
+
+  Fixes
+
+    1. Reduce the maximum sequence count
+
+        lvx image edit img-xvftw3r3 --runtime-arg max-num-seqs=128
+
+        This may reduce throughput.
+
+    2. Use a GPU with more memory
+
+        Check instance pricing and GPU memory for both the build and service.
+
+  Retry
+
+      lvx plan
+      lvx deploy
+
+  <!> Retrying can incur additional GPU charges.
+
+  Diagnostics
+
+      Container         exited
+      Exit code         1
+      OOM killed        No
+      Launch image      Not created
+
+      CloudWatch logs: <attempt link>
+
+  Container startup errors and recent logs
+
+      ValueError: max_num_seqs (256) exceeds available Mamba cache blocks (241).

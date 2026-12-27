@@ -1,0 +1,4 @@
+  Create Hugging Face credential
+
+  + hugging_face:
+  +   enabled: true

@@ -1,0 +1,9 @@
+Result: COMPLETED WITH ERRORS (deleted = 2, failed = 1, pending = 1, skipped = 0)
+
+Some deletions are still in progress in AWS; run `lvx project audit` again in a few minutes to confirm cleanup
+
+Next Steps
+
+Run `lvx project audit` to review remaining orphaned resources
+
+Run `lvx project prune --component-id srv-test1234` to retry this prune

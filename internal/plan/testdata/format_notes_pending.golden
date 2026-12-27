@@ -1,0 +1,12 @@
+LVX Deploy Plan
+demo (prj-test)
+
+Order of Operations
+
+  1/1 Create service api (srv-new00001)
+
+Result: PENDING (1 operation)
+
+(ℹ) Service api (srv-new00001) is blocked until image sim1 (img-test1234) is READY
+
+Run `lvx deploy` to apply these changes

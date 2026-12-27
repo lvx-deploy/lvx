@@ -1,0 +1,15 @@
+LVX Deploy Plan
+demo (prj-test)
+
+Order of Operations
+
+No operations to perform
+
+Result: NO CHANGES (0 operations)
+
+Resume State
+
+  Image "bundle" (img-2) - build in progress
+    Worker: i-abc123
+
+Run `lvx deploy` to resume the image build and watch progress

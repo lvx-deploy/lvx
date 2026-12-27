@@ -1,0 +1,10 @@
+  Delete network edge
+
+    edge:
+  ~   enabled: true -> false
+      waf:
+        enabled: false
+        rate_limit_per_5_min: 0
+      egress:
+        nat:
+          mode: single

@@ -1,0 +1,632 @@
+{
+  "apply": {
+    "StepSequenceDeleteApply": [
+      "aws.edge.delete_listener_https",
+      "aws.edge.delete_listener_http",
+      "aws.edge.delete_waf",
+      "aws.edge.delete_alb",
+      "aws.edge.delete_target_group",
+      "aws.network.delete_route_table_associations_private",
+      "aws.edge.egress.delete_nat_gateway",
+      "aws.edge.egress.release_nat_eip",
+      "aws.network.delete_route_tables_private",
+      "aws.network.delete_security_groups",
+      "aws.network.delete_route_tables_public",
+      "aws.network.delete_subnets_private",
+      "aws.network.delete_subnets_public",
+      "aws.network.detach_delete_igw",
+      "aws.network.delete_vpc"
+    ],
+    "StepSequenceEdgeApply": [
+      "aws.network.create_security_groups",
+      "aws.edge.egress.create_nat_eip",
+      "aws.edge.egress.create_nat_gateway",
+      "aws.network.create_route_tables_private",
+      "aws.network.attach_nat_routes_private",
+      "aws.network.associate_routes_private",
+      "aws.edge.create_alb",
+      "aws.edge.create_listener_http",
+      "aws.edge.waf.reconcile"
+    ],
+    "StepSequenceFoundationApply": [
+      "aws.network.create_vpc",
+      "aws.network.create_igw",
+      "aws.network.create_subnets_public",
+      "aws.network.create_route_tables_public"
+    ]
+  },
+  "labels": {
+    "aws.delete.complete": "Deletion complete",
+    "aws.delete.start": "Starting deletion",
+    "aws.deploy.complete": "Deployment complete",
+    "aws.deploy.start": "Starting Deployment",
+    "aws.edge.create_alb": "Create load balancer",
+    "aws.edge.create_listener_http": "Create listener",
+    "aws.edge.create_listener_https": "Create Listener (HTTPS)",
+    "aws.edge.create_target_group": "Create target group",
+    "aws.edge.delete_alb": "Deleting Load Balancer (may take a few minutes)",
+    "aws.edge.delete_listener_http": "Deleting Listener (HTTP)",
+    "aws.edge.delete_listener_https": "Deleting Listener (HTTPS)",
+    "aws.edge.delete_target_group": "Deleting Target Group",
+    "aws.edge.delete_waf": "Remove WAF from load balancer",
+    "aws.edge.egress.create_nat_eip": "Allocate NAT Elastic IP",
+    "aws.edge.egress.create_nat_gateway": "Create NAT Gateway",
+    "aws.edge.egress.delete_nat_gateway": "Delete NAT Gateway (may take a few minutes)",
+    "aws.edge.egress.release_nat_eip": "Release NAT Elastic IP",
+    "aws.edge.waf.reconcile": "Configure WAF on load balancer",
+    "aws.network.associate_routes_private": "Associate private route table to subnets",
+    "aws.network.associate_routes_public": "Associate route tables to subnets",
+    "aws.network.attach_igw_routes_public": "Create Internet Gateway routes",
+    "aws.network.attach_nat_routes_private": "Create private NAT routes",
+    "aws.network.create_igw": "Create Internet Gateway",
+    "aws.network.create_route_tables_private": "Create private route tables",
+    "aws.network.create_route_tables_public": "Create public route tables",
+    "aws.network.create_security_groups": "Create security groups",
+    "aws.network.create_subnets_public": "Create public subnets",
+    "aws.network.create_vpc": "Create VPC",
+    "aws.network.delete_route_table_associations": "Deleting Route Table Associations",
+    "aws.network.delete_route_table_associations_private": "Disassociate private route tables",
+    "aws.network.delete_route_tables_private": "Delete private route tables",
+    "aws.network.delete_route_tables_public": "Deleting Route Tables (public)",
+    "aws.network.delete_security_groups": "Deleting Security Groups",
+    "aws.network.delete_subnets_private": "Deleting Subnets (private)",
+    "aws.network.delete_subnets_public": "Deleting Subnets (public)",
+    "aws.network.delete_vpc": "Deleting VPC",
+    "aws.network.detach_delete_igw": "Detaching/Deleting Internet Gateway",
+    "aws.rollback.complete": "Rollback complete",
+    "aws.rollback.edge": "Rolling back edge resources",
+    "aws.rollback.network": "Rolling back network resources",
+    "aws.rollback.staging": "Rolling back staging resources",
+    "aws.rollback.start": "Rolling back created resources"
+  },
+  "metadata": {
+    "aws.delete.complete": {
+      "group": "lifecycle",
+      "order": 999,
+      "visible": false
+    },
+    "aws.delete.start": {
+      "group": "lifecycle",
+      "order": 1,
+      "visible": false
+    },
+    "aws.deploy.complete": {
+      "group": "lifecycle",
+      "order": 999,
+      "visible": false
+    },
+    "aws.deploy.start": {
+      "group": "lifecycle",
+      "order": 1,
+      "visible": false
+    },
+    "aws.edge.configure_listener_rules": {
+      "group": "edge",
+      "order": 5,
+      "visible": true
+    },
+    "aws.edge.create_alb": {
+      "group": "edge",
+      "order": 6,
+      "visible": true
+    },
+    "aws.edge.create_listener_http": {
+      "group": "edge",
+      "order": 8,
+      "visible": true
+    },
+    "aws.edge.create_listener_https": {
+      "group": "edge",
+      "order": 4,
+      "visible": true
+    },
+    "aws.edge.create_target_group": {
+      "group": "edge",
+      "order": 7,
+      "visible": true
+    },
+    "aws.edge.delete_alb": {
+      "group": "edge",
+      "order": 5,
+      "visible": true
+    },
+    "aws.edge.delete_listener_http": {
+      "group": "edge",
+      "order": 2,
+      "visible": true
+    },
+    "aws.edge.delete_listener_https": {
+      "group": "edge",
+      "order": 1,
+      "visible": true
+    },
+    "aws.edge.delete_target_group": {
+      "group": "edge",
+      "order": 4,
+      "visible": true
+    },
+    "aws.edge.delete_waf": {
+      "group": "edge",
+      "order": 3,
+      "visible": true
+    },
+    "aws.edge.egress.create_nat_eip": {
+      "group": "edge",
+      "order": 1,
+      "visible": true
+    },
+    "aws.edge.egress.create_nat_gateway": {
+      "group": "edge",
+      "order": 2,
+      "visible": true
+    },
+    "aws.edge.egress.delete_nat_gateway": {
+      "group": "edge",
+      "order": 7,
+      "visible": true
+    },
+    "aws.edge.egress.release_nat_eip": {
+      "group": "edge",
+      "order": 8,
+      "visible": true
+    },
+    "aws.edge.waf.reconcile": {
+      "group": "edge",
+      "order": 9,
+      "visible": true
+    },
+    "aws.network.associate_routes_private": {
+      "group": "edge",
+      "order": 5,
+      "visible": true
+    },
+    "aws.network.associate_routes_public": {
+      "group": "network",
+      "order": 8,
+      "visible": true
+    },
+    "aws.network.attach_igw_routes_public": {
+      "group": "network",
+      "order": 7,
+      "visible": true
+    },
+    "aws.network.attach_nat_routes_private": {
+      "group": "edge",
+      "order": 4,
+      "visible": true
+    },
+    "aws.network.create_igw": {
+      "group": "network",
+      "order": 2,
+      "visible": true
+    },
+    "aws.network.create_route_tables_private": {
+      "group": "edge",
+      "order": 3,
+      "visible": true
+    },
+    "aws.network.create_route_tables_public": {
+      "group": "network",
+      "order": 5,
+      "visible": true
+    },
+    "aws.network.create_security_groups": {
+      "group": "network",
+      "order": 9,
+      "visible": true
+    },
+    "aws.network.create_subnets_private": {
+      "group": "network",
+      "order": 4,
+      "visible": true
+    },
+    "aws.network.create_subnets_public": {
+      "group": "network",
+      "order": 3,
+      "visible": true
+    },
+    "aws.network.create_vpc": {
+      "group": "network",
+      "order": 1,
+      "visible": true
+    },
+    "aws.network.delete_route_table_associations": {
+      "group": "network",
+      "order": 2,
+      "visible": true
+    },
+    "aws.network.delete_route_table_associations_private": {
+      "group": "edge",
+      "order": 6,
+      "visible": true
+    },
+    "aws.network.delete_route_tables_private": {
+      "group": "edge",
+      "order": 9,
+      "visible": true
+    },
+    "aws.network.delete_route_tables_public": {
+      "group": "network",
+      "order": 3,
+      "visible": true
+    },
+    "aws.network.delete_security_groups": {
+      "group": "network",
+      "order": 1,
+      "visible": true
+    },
+    "aws.network.delete_subnets_private": {
+      "group": "network",
+      "order": 5,
+      "visible": true
+    },
+    "aws.network.delete_subnets_public": {
+      "group": "network",
+      "order": 4,
+      "visible": true
+    },
+    "aws.network.delete_vpc": {
+      "group": "network",
+      "order": 7,
+      "visible": true
+    },
+    "aws.network.detach_delete_igw": {
+      "group": "network",
+      "order": 6,
+      "visible": true
+    },
+    "aws.rollback.complete": {
+      "group": "rollback",
+      "order": 999,
+      "visible": false
+    },
+    "aws.rollback.edge": {
+      "group": "rollback",
+      "order": 2,
+      "visible": true
+    },
+    "aws.rollback.network": {
+      "group": "rollback",
+      "order": 4,
+      "visible": true
+    },
+    "aws.rollback.staging": {
+      "group": "rollback",
+      "order": 3,
+      "visible": true
+    },
+    "aws.rollback.start": {
+      "group": "rollback",
+      "order": 1,
+      "visible": false
+    }
+  },
+  "ops": {
+    "aws.edge.configure_listener_rules": [
+      {
+        "key": "configure_listener_rules",
+        "label": "Configure listener rules"
+      }
+    ],
+    "aws.edge.create_alb": [
+      {
+        "key": "create_alb",
+        "label": "Create load balancer"
+      },
+      {
+        "key": "wait_alb_active",
+        "label": "Wait for load balancer to become active"
+      }
+    ],
+    "aws.edge.create_listener_http": [
+      {
+        "key": "create_http_listener",
+        "label": "Create HTTP listener"
+      }
+    ],
+    "aws.edge.create_listener_https": [
+      {
+        "key": "create_https_listener",
+        "label": "Creating HTTPS listener"
+      }
+    ],
+    "aws.edge.create_target_group": [
+      {
+        "key": "create_target_group",
+        "label": "Create target group"
+      }
+    ],
+    "aws.edge.delete_alb": [
+      {
+        "key": "delete_alb",
+        "label": "Delete load balancer"
+      }
+    ],
+    "aws.edge.delete_listener_http": [
+      {
+        "key": "delete_http_listener",
+        "label": "Delete HTTP listener"
+      }
+    ],
+    "aws.edge.delete_listener_https": [
+      {
+        "key": "delete_https_listener",
+        "label": "Delete HTTPS listener"
+      }
+    ],
+    "aws.edge.delete_target_group": [
+      {
+        "key": "delete_target_group",
+        "label": "Delete target group"
+      }
+    ],
+    "aws.edge.delete_waf": [
+      {
+        "key": "delete_edge_waf",
+        "label": "Remove WAF from load balancer"
+      }
+    ],
+    "aws.edge.egress.create_nat_eip": [
+      {
+        "key": "allocate_nat_eip",
+        "label": "Allocate Elastic IP for NAT"
+      }
+    ],
+    "aws.edge.egress.create_nat_gateway": [
+      {
+        "key": "create_nat_gateway",
+        "label": "Create NAT Gateway"
+      },
+      {
+        "key": "wait_nat_gateway_available",
+        "label": "Wait for NAT Gateway to become available (may take a few minutes)"
+      }
+    ],
+    "aws.edge.egress.delete_nat_gateway": [
+      {
+        "key": "delete_nat_gateway",
+        "label": "Delete NAT Gateway"
+      },
+      {
+        "key": "wait_nat_gateway_deleted",
+        "label": "Wait for NAT Gateway deletion"
+      }
+    ],
+    "aws.edge.egress.release_nat_eip": [
+      {
+        "key": "release_nat_eip",
+        "label": "Release NAT Elastic IP"
+      }
+    ],
+    "aws.edge.waf.reconcile": [
+      {
+        "key": "reconcile_edge_waf",
+        "label": "Configure WAF on load balancer"
+      }
+    ],
+    "aws.network.associate_routes_private": [
+      {
+        "key": "associate_private_route_tables",
+        "label": "Associate private route table to subnets"
+      }
+    ],
+    "aws.network.associate_routes_public": [
+      {
+        "key": "associate_public_route_tables",
+        "label": "Associate route tables to subnets"
+      }
+    ],
+    "aws.network.attach_igw_routes_public": [
+      {
+        "key": "create_igw_routes_public",
+        "label": "Create Internet Gateway routes"
+      }
+    ],
+    "aws.network.attach_nat_routes_private": [
+      {
+        "key": "create_nat_routes_private",
+        "label": "Create NAT routes in private route table"
+      }
+    ],
+    "aws.network.create_igw": [
+      {
+        "key": "create_igw",
+        "label": "Create Internet Gateway"
+      },
+      {
+        "key": "attach_igw",
+        "label": "Attach Internet Gateway to VPC"
+      }
+    ],
+    "aws.network.create_route_tables_private": [
+      {
+        "key": "create_private_route_tables",
+        "label": "Creating private route tables"
+      }
+    ],
+    "aws.network.create_route_tables_public": [
+      {
+        "key": "create_public_route_tables",
+        "label": "Create public route tables"
+      }
+    ],
+    "aws.network.create_security_groups": [
+      {
+        "key": "create_security_groups",
+        "label": "Create security groups"
+      },
+      {
+        "key": "configure_security_group_ingress",
+        "label": "Configure ingress rules"
+      },
+      {
+        "key": "configure_security_group_egress",
+        "label": "Configure egress rules"
+      }
+    ],
+    "aws.network.create_subnets_private": [
+      {
+        "key": "create_private_subnets",
+        "label": "Creating private subnets"
+      }
+    ],
+    "aws.network.create_subnets_public": [
+      {
+        "key": "create_public_subnets",
+        "label": "Create public subnets"
+      }
+    ],
+    "aws.network.create_vpc": [
+      {
+        "key": "create_vpc",
+        "label": "Create VPC"
+      }
+    ],
+    "aws.network.delete_route_table_associations": [
+      {
+        "key": "delete_route_table_associations",
+        "label": "Delete route table associations"
+      }
+    ],
+    "aws.network.delete_route_table_associations_private": [
+      {
+        "key": "disassociate_private_route_tables",
+        "label": "Disassociate private route tables from subnets"
+      }
+    ],
+    "aws.network.delete_route_tables_private": [
+      {
+        "key": "delete_private_route_tables",
+        "label": "Delete private route tables"
+      }
+    ],
+    "aws.network.delete_route_tables_public": [
+      {
+        "key": "delete_public_route_tables",
+        "label": "Delete public route tables"
+      }
+    ],
+    "aws.network.delete_security_groups": [
+      {
+        "key": "delete_security_groups",
+        "label": "Delete security groups"
+      }
+    ],
+    "aws.network.delete_subnets_private": [
+      {
+        "key": "delete_private_subnets",
+        "label": "Delete private subnets"
+      }
+    ],
+    "aws.network.delete_subnets_public": [
+      {
+        "key": "delete_public_subnets",
+        "label": "Delete public subnets"
+      }
+    ],
+    "aws.network.delete_vpc": [
+      {
+        "key": "delete_vpc",
+        "label": "Delete VPC"
+      }
+    ],
+    "aws.network.detach_delete_igw": [
+      {
+        "key": "detach_igw",
+        "label": "Detach Internet Gateway"
+      },
+      {
+        "key": "delete_igw",
+        "label": "Delete Internet Gateway"
+      }
+    ],
+    "aws.rollback.edge": [
+      {
+        "key": "rollback_edge_resources",
+        "label": "Rollback edge resources"
+      }
+    ],
+    "aws.rollback.network": [
+      {
+        "key": "rollback_network_resources",
+        "label": "Rollback network resources"
+      }
+    ],
+    "aws.rollback.staging": [
+      {
+        "key": "rollback_staging_resources",
+        "label": "Rollback staging resources"
+      }
+    ]
+  },
+  "orders": {
+    "AWSDeleteStepOrder": [
+      "aws.delete.start",
+      "aws.edge.delete_listener_https",
+      "aws.edge.delete_listener_http",
+      "aws.edge.delete_target_group",
+      "aws.edge.delete_alb",
+      "aws.network.delete_route_table_associations_private",
+      "aws.edge.egress.delete_nat_gateway",
+      "aws.edge.egress.release_nat_eip",
+      "aws.network.delete_route_tables_private",
+      "aws.network.delete_security_groups",
+      "aws.network.delete_route_table_associations",
+      "aws.network.delete_route_tables_public",
+      "aws.network.delete_subnets_private",
+      "aws.network.delete_subnets_public",
+      "aws.network.detach_delete_igw",
+      "aws.network.delete_vpc",
+      "aws.delete.complete"
+    ],
+    "AWSDeployStepOrder": [
+      "aws.deploy.start",
+      "aws.network.create_vpc",
+      "aws.network.create_igw",
+      "aws.network.create_subnets_public",
+      "aws.network.create_route_tables_public",
+      "aws.network.attach_igw_routes_public",
+      "aws.network.associate_routes_public",
+      "aws.network.create_security_groups",
+      "aws.edge.egress.create_nat_eip",
+      "aws.edge.egress.create_nat_gateway",
+      "aws.network.create_route_tables_private",
+      "aws.network.attach_nat_routes_private",
+      "aws.network.associate_routes_private",
+      "aws.edge.create_alb",
+      "aws.edge.create_listener_http",
+      "aws.edge.waf.reconcile",
+      "aws.deploy.complete"
+    ],
+    "AWSNetworkEdgeDeleteStepOrder": [
+      "aws.edge.delete_listener_http",
+      "aws.edge.delete_waf",
+      "aws.edge.delete_alb",
+      "aws.edge.delete_target_group",
+      "aws.network.delete_route_table_associations_private",
+      "aws.edge.egress.delete_nat_gateway",
+      "aws.edge.egress.release_nat_eip",
+      "aws.network.delete_route_tables_private",
+      "aws.network.delete_security_groups"
+    ],
+    "AWSNetworkEdgeStepOrder": [
+      "aws.network.create_security_groups",
+      "aws.edge.egress.create_nat_eip",
+      "aws.edge.egress.create_nat_gateway",
+      "aws.network.create_route_tables_private",
+      "aws.network.attach_nat_routes_private",
+      "aws.network.associate_routes_private",
+      "aws.edge.create_alb",
+      "aws.edge.create_listener_http",
+      "aws.edge.waf.reconcile"
+    ],
+    "AWSNetworkFoundationStepOrder": [
+      "aws.network.create_vpc",
+      "aws.network.create_igw",
+      "aws.network.create_subnets_public",
+      "aws.network.create_route_tables_public",
+      "aws.network.attach_igw_routes_public",
+      "aws.network.associate_routes_public"
+    ]
+  }
+}

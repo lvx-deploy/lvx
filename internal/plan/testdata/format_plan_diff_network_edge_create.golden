@@ -1,0 +1,10 @@
+  Create network edge
+
+    edge:
+  ~   enabled: false -> true
+      waf:
+        enabled: false
+        rate_limit_per_5_min: 2000
+      egress:
+        nat:
+          mode: single

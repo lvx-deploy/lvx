@@ -1,0 +1,10 @@
+LVX Deploy Plan
+lvx-test2 (prj-test)
+
+Order of Operations
+
+  1/1 Add model to staging queue (mdl-bp9pptd3)
+
+Result: PENDING (1 operation)
+
+Run `lvx deploy` to apply these changes

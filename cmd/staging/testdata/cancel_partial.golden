@@ -1,0 +1,5 @@
+[✓] Cancelled model staging for tiny-llm (mdl-abc)
+
+<!> No active job for image bundle-a (img-xyz): already complete
+
+Terminated worker instance(s): i-worker1

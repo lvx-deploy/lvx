@@ -1,0 +1,11 @@
+Starting service…
+
+12:20:00  api-alpha              HEALTHY   1/1 instances healthy   instance i-alpha: passing health checks
+12:20:00  api-beta               DEPLOYING   0/1 instances healthy   instance i-beta: health checks pending
+
+0s elapsed
+
+(ℹ) Press [enter] to detach. Service startup continues in AWS.
+
+12:20:30  api-beta               HEALTHY   1/1 instances healthy   instance i-beta: passing health checks
+[✓] Service startup complete                 30s

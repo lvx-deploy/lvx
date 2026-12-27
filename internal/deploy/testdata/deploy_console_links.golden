@@ -1,0 +1,28 @@
+Building Images
+
+Build logs in AWS CloudWatch: https://us-west-2.console.aws.amazon.com/cloudwatch/home?region=us-west-2#logsV2:log-groups/log-group/$252Flvx-deploy$252Fprj-1$252Fimage-build
+
+12:00:00  Starting image build: tiny (img-1)…
+12:00:00  … tiny (img-1): 1/12 Booting image build worker (i-first)
+12:00:00  Starting image build: other (img-2)…
+12:00:00  … other (img-2): 1/12 Booting image build worker (i-second)
+
+0s elapsed
+
+12:01:00  [✓] Completed image build: tiny (img-1)  1m 00s
+  Image in AWS: https://us-west-2.console.aws.amazon.com/ec2/home?region=us-west-2#ImageDetails:imageId=ami-first
+12:01:00  [✓] Completed image build: other (img-2)  1m 00s
+  Image in AWS: https://us-west-2.console.aws.amazon.com/ec2/home?region=us-west-2#ImageDetails:imageId=ami-second
+[✓] Image build complete                     1m 00s
+
+Deploying Service: api (srv-1)
+
+[✓] Service api deployed                     0s
+  Service in AWS: https://us-west-2.console.aws.amazon.com/ec2/home?region=us-west-2#AutoScalingGroupDetails:id=first-fleet;view=details
+
+Updating Service: other (srv-2)
+
+[✓] Service other updated                    0s
+  Service in AWS: https://us-west-2.console.aws.amazon.com/ec2/home?region=us-west-2#AutoScalingGroupDetails:id=second-fleet;view=details
+
+[✓] Deployment complete! (1m 00s)

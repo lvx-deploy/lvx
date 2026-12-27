@@ -1,0 +1,81 @@
+{
+  "labels": {
+    "aws.project.bootstrap_stack.delete": "Delete bootstrap CloudFormation stack",
+    "aws.project.delete.complete": "Complete project shell deletion",
+    "aws.project.delete.start": "Start project shell deletion",
+    "aws.project.logs.delete": "Delete staging CloudWatch log groups",
+    "aws.project.runtime_cache.delete": "Delete ECR runtime caches and pull-through rule",
+    "aws.project.staging.drain": "Drain staging workers",
+    "aws.project.storage.delete": "Delete staging bucket",
+    "aws.project.storage.empty": "Empty staging bucket",
+    "aws.project.worker_iam.delete": "Delete worker IAM roles",
+    "aws.project.worker_sg.delete": "Delete worker security groups"
+  },
+  "metadata": {
+    "aws.project.bootstrap_stack.delete": {
+      "group": "bootstrap",
+      "order": 1,
+      "visible": true
+    },
+    "aws.project.delete.complete": {
+      "group": "lifecycle",
+      "order": 999,
+      "visible": false
+    },
+    "aws.project.delete.start": {
+      "group": "lifecycle",
+      "order": 1,
+      "visible": false
+    },
+    "aws.project.logs.delete": {
+      "group": "logs",
+      "order": 1,
+      "visible": true
+    },
+    "aws.project.runtime_cache.delete": {
+      "group": "ecr",
+      "order": 1,
+      "visible": true
+    },
+    "aws.project.staging.drain": {
+      "group": "staging",
+      "order": 1,
+      "visible": true
+    },
+    "aws.project.storage.delete": {
+      "group": "s3",
+      "order": 2,
+      "visible": true
+    },
+    "aws.project.storage.empty": {
+      "group": "s3",
+      "order": 1,
+      "visible": true
+    },
+    "aws.project.worker_iam.delete": {
+      "group": "iam",
+      "order": 1,
+      "visible": true
+    },
+    "aws.project.worker_sg.delete": {
+      "group": "network",
+      "order": 1,
+      "visible": true
+    }
+  },
+  "orders": {
+    "AWSProjectShellDeleteStepOrder": [
+      "aws.project.delete.start",
+      "aws.project.staging.drain",
+      "aws.project.worker_sg.delete",
+      "aws.project.worker_iam.delete",
+      "aws.project.logs.delete",
+      "aws.project.runtime_cache.delete",
+      "aws.project.storage.empty",
+      "aws.project.storage.delete",
+      "aws.project.bootstrap_stack.delete",
+      "aws.project.delete.complete"
+    ]
+  },
+  "update_labels": {}
+}
