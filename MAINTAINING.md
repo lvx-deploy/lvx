@@ -233,7 +233,29 @@ fixes at the same revision. It accepts a larger increase across several commits.
    Increase `BootstrapTemplateVersion` when existing stacks require new permissions, trust policies,
    or parameters. A CLI release alone requires no template change.
 
-#### Tag and build the CLI
+#### Rehearse a release
+
+Run [Release candidate](.github/workflows/release.yml) manually on a branch. Pull requests that
+change the packaging workflow or build scripts also run this check. Each runner uses a local
+`v0.0.0` tag for an untagged commit. Rehearsals leave remote tags and releases unchanged.
+
+Each build runs on its target host (macOS ARM64, macOS AMD64 or Linux AMD64). The
+[packaging script](scripts/package-release.sh) extracts the archive outside the checkout, checks the
+license, notices and binary, then runs `lvx version` and initializes a local project without Go on
+`PATH`. Download the `release-assets` workflow artifact and run `shasum -a 256 -c SHA256SUMS` in the
+extracted directory. Rehearsal artifacts are for testing only.
+
+#### Review the draft
+
+Pushing an approved `vMAJOR.MINOR.PATCH` tag on a commit reachable from `main` starts the native
+builds and runs the offline Go and documentation checks. After all three archives pass, a separate
+job with release write access creates a **draft** on GitHub. Manual runs never create drafts.
+
+Review the tag, commit, release notes, three archives, and `SHA256SUMS` before publishing. Use the
+exact reviewed archives for the [Homebrew tap](https://github.com/lvx-deploy/homebrew-tap). Verify
+the public installation on each advertised platform before updating the installation guide.
+
+#### Tag and build the CLI locally
 
 Once approved, tag the reviewed commit with exactly one release tag of the form
 `vMAJOR.MINOR.PATCH`. The tag supplies the version. Ordinary builds report `0.0.0-dev`.
