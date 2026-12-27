@@ -28,22 +28,28 @@ again. The watcher has no AWS or AI step.
 ### Prepare a candidate locally
 
 Use the Go version listed in [`go.mod`](../../go.mod) or newer and an authenticated GitHub CLI
-(`gh`). Replace `0.35.0` with the version from the issue. You can run the commands yourself or use a
+(`gh`). Replace `0.36.0` with the version from the issue. You can run the commands yourself or use a
 coding agent with access to the checkout.
 
 **With a coding agent**, give it this prompt from the repository root. For a read-only assessment,
 ask it to skip changes and campaign preparation.
 
 ```text
-Follow .agents/skills/qualify-vllm/SKILL.md for vLLM 0.35.0.
+Follow .agents/skills/qualify-vllm/SKILL.md for vLLM 0.36.0.
 Review compatibility, prepare the candidate, and run offline checks. Stop before AWS.
 ```
 
 The [shared skill](../../.agents/skills/qualify-vllm/SKILL.md) contains the review instructions. In
-Codex, the shortcut is `$qualify-vllm 0.35.0`. [Gemini CLI](https://geminicli.com/docs/cli/skills/)
+Codex, the shortcut is `$qualify-vllm 0.36.0`. [Gemini CLI](https://geminicli.com/docs/cli/skills/)
 and [Cursor's editor](https://cursor.com/docs/context/skills) can discover `.agents/skills/`.
 [Claude Code](https://code.claude.com/docs/en/skills) looks in `.claude/skills/` for project skills.
 Use the prompt above in Claude Code or whenever the skill doesn't appear automatically.
+
+**Keep drafts separate from passing campaigns.** Use a clean, disposable checkout of the candidate
+for the first comparison. The offline test discovers every campaign in its directory, so an
+unresolved draft will also fail normal CI. Retain the draft outside the main checkout while
+investigating. Reuse its exact inputs when testing fixes. Track the reviewed manifest with the
+candidate before live work.
 
 **For manual preparation**, run these commands from the repository root. The first reads GitHub and
 Docker Hub and creates a draft under [campaigns](../e2e/testdata/qualification/campaigns/). It
@@ -51,7 +57,7 @@ copies the default campaign's rows and dependency pins, sets a new campaign ID, 
 and refuses to overwrite an existing file. The second checks all vLLM campaigns offline.
 
 ```bash
-go run ./scripts/qualify-vllm prepare 0.35.0
+go run ./scripts/qualify-vllm prepare 0.36.0
 env -u LVX_E2E_AWS NO_COLOR=1 go test ./test/e2e -run '^TestWorkloadImageMatchesCampaignExpectations$' -count=1
 ```
 
@@ -61,12 +67,14 @@ templates and streaming. Check the inherited settings against the actual model m
 check uses synthetic metadata. A mismatch identifies an integration to review before spending money.
 A match alone says nothing about whether the container starts on the target GPU.
 
-Preserve existing pins and unknown-version safeguards when preparing candidate code. Run the
-[offline checks](../../CONTRIBUTING.md#working-locally), then use the
-[promotion policy](policy.md#runtime-promotions) to select live rows and explain any extra coverage.
-Record a deferral in the issue or obtain authorization for the scope below. For each approved row,
-set `LVX_E2E_AWS_WORKLOAD_MANIFEST` to the new tracked filename, such as `vllm-0.35.0.json`. Keep
-the recommended default unchanged until the final candidate has separate maintainer approval.
+Preserve existing pins and unknown-version safeguards. Run the
+[offline checks](../../CONTRIBUTING.md#working-locally) with live AWS disabled. Record which
+revision and campaigns each check covered. Classify the result with the
+[release assessment](../../MAINTAINING.md#decide-whether-to-run-live-tests) and draft the
+[issue update](../../MAINTAINING.md#make-each-decision-visible). Record failures even when
+deferring. For an approved live row, set `LVX_E2E_AWS_WORKLOAD_MANIFEST` to the reviewed tracked
+filename, such as `vllm-0.36.0.json`. Keep the default unchanged pending separate promotion
+approval.
 
 ## Freeze the scope
 

@@ -7,6 +7,8 @@ contract.
 
 For qualification results, choose the summary that matches your question.
 
+- [vLLM 0.36.0 review](results/vllm-0.36.0.md) covers the offline comparison, diagnostic changes and
+  remaining checks. AWS qualification has not started.
 - [vLLM 0.34.0 results](results/vllm-0.34.0.md) cover tested workloads, configurations, and
   measurements.
 - [Feature coverage](results/feature-coverage.md) covers operational checks, known limitations, and

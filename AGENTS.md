@@ -129,6 +129,15 @@ updated permissions, trust policies, or stack parameters. A mismatch can require
 alone require no bump. Run `go run ./scripts/check-bootstrap-version HEAD` for local edits, or
 replace `HEAD` with the branch's base commit. This check is local and read-only.
 
+## vLLM release reviews
+
+Follow the [release assessment](MAINTAINING.md#review-a-vllm-release) and the
+[qualification skill](.agents/skills/qualify-vllm/SKILL.md). Review every stable release, including
+skipped versions. Explain the benefit to users separately from the tests required. Draft a public
+decision with a reason and next step for each version. Keep the
+[release status](docs/03-guides/supported-inference.md#vllm-release-status) consistent with
+maintainer decisions. Get authorization before posting, running AWS tests or promoting a runtime.
+
 ## Documentation and qualification
 
 - Follow the [documentation writing style](CONTRIBUTING.md#documentation-writing-style). Make

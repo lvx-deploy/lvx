@@ -73,9 +73,11 @@ source builds, see the [installation guide](docs/01-getting-started/02-install-l
 LVX Deploy currently supports AWS `x86_64` instances with one NVIDIA GPU per instance. The API
 supports model listing and chat completions, including streaming responses.
 
-Check [supported inference](docs/03-guides/supported-inference.md) for model and runtime
-requirements. See [tested deployments](docs/05-references/tested-deployments.md) for the exact
-model, precision, and GPU combinations we tested on AWS.
+Check [supported inference](docs/03-guides/supported-inference.md) for model requirements and
+[vLLM release status](docs/03-guides/supported-inference.md#vllm-release-status) for the recommended
+runtime and versions under review. See
+[tested deployments](docs/05-references/tested-deployments.md) for the exact model, precision, and
+GPU combinations we tested on AWS.
 
 ## Documentation and help
 
