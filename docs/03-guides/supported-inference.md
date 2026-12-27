@@ -66,6 +66,18 @@ Gemma 4 vision-language architectures for **text input only**.
   matching vLLM reasoning parser. It separates generated reasoning output without switching thinking
   on or off. Validate thinking options against the model's chat template.
 
+### vLLM release status
+
+LVX Deploy reviews stable vLLM releases before recommending a new default. A newer version can be
+available through `vllm@latest` while we check its compatibility. Existing images keep their pinned
+runtime.
+
+| vLLM                                                 | Status       | What this means                                                                           |
+| ---------------------------------------------------- | ------------ | ----------------------------------------------------------------------------------------- |
+| [0.36.0](https://github.com/lvx-deploy/lvx/issues/8) | Under review | We're checking text-only serving. AWS tests haven't started.                              |
+| [0.35.0](https://github.com/lvx-deploy/lvx/issues/7) | Deferred     | The 0.36.0 review covers these changes, so we're skipping a separate GPU test run.        |
+| 0.34.0                                               | Recommended  | Default for new images. See [tested deployments](../05-references/tested-deployments.md). |
+
 ### Runtime
 
 | Selection                                 | Behavior                                                     |

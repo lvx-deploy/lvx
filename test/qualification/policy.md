@@ -61,7 +61,9 @@ does not approve a final release candidate. See the
 assess intervening changes, and record required reruns or justified reuse. Separate candidate passes
 do not establish a same-candidate matrix.
 
-For later runtime promotions, the default representative live suite is:
+Use the [release assessment](../../MAINTAINING.md#decide-whether-to-run-live-tests) to decide
+whether the benefit warrants testing. Check every campaign row offline before requesting live work.
+For a default change, the minimum representative live suite covers four rows.
 
 | Row          | Coverage purpose                               |
 | ------------ | ---------------------------------------------- |
@@ -70,12 +72,20 @@ For later runtime promotions, the default representative live suite is:
 | `general-g6` | Representative Qwen workload on L4             |
 | `large`      | Native FP8 workload on L40S                    |
 
-Retain offline configuration, acquisition, command-generation, and response-shape coverage for every
-family. Add compact, Ministral, Llama, or Gemma rows when changes affect their architecture,
-loading, templates, precision, acquisition, or API behavior. If impact is uncertain, rerun the
-affected row; broad loading or serving changes may require the full matrix. Apply this assessment to
-CLI changes as well as runtime changes. A required failure, block, or unrun check is not a pass;
-preserve privacy, recovery, and cleanup assertions.
+Keep offline configuration, acquisition, command generation and response checks for every family.
+Assess changes in both the CLI and the runtime, including intermediate releases.
+
+- For scheduler or memory changes, include each affected GPU and precision. Recheck any
+  version-specific cache workaround on the exact target before carrying it forward.
+- For model loading, tokenizer, template, reasoning or API changes, add the affected rows
+  (`compact`, `mistral`, `llama`, `gemma`) to the representative suite. A targeted diagnostic alone
+  cannot qualify a new default.
+- For CUDA, PyTorch, Python, container or shared serving changes, start with the full campaign
+  (currently eight rows). Narrow it only with evidence that isolates the impact. Include any row
+  whose impact remains uncertain.
+
+Record the reason for each inclusion or omission. Preserve privacy, recovery and cleanup checks. A
+required failure, block or unrun check prevents promotion.
 
 Keep measurements attached to their tested inputs and dates. Unchanged examples do not require fresh
 benchmarks for every upstream release. Record actual reruns and gaps, and obtain maintainer approval

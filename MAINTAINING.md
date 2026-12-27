@@ -50,9 +50,14 @@ vLLM
 Users can select a new release with `--runtime vllm@latest` before we recommend it. Existing images
 keep their pinned version and digest.
 
-Aim to keep the recommended default close to the latest stable release. If LVX Deploy falls far
-behind without explaining why, users may wonder whether LVX Deploy is still maintained. Review each
-release and make the decision visible in its tracking issue.
+Review each stable release, including patches. Aim to detect releases within a day, assess them
+within three days and start qualification within a week when justified. Aim to qualify one candidate
+a month when upstream is active and keep the default within one stable release of upstream. These
+are planning targets. They never override the checks or authorize spending.
+
+If a newer release arrives during qualification, review it separately. Finish the current candidate
+unless a relevant fix or regression changes the decision. If you skip a version, include its changes
+in the comparison from the recommended default to the next candidate.
 
 An upgrade can affect [version-specific serving settings](internal/catalog/inference-configs.yaml).
 For example, [Qwen3.5 9B failed to start on an L4](docs/03-guides/supported-inference.md#runtime)
@@ -61,10 +66,10 @@ without a required setting or cause the CLI to reject it before the build.
 
 #### From notification to local review
 
-The [GitHub Actions watcher](.github/workflows/vllm-releases.yml) checks daily for stable releases
-newer than the [recommended default](internal/catalog/runtimes.yaml). Once the container digest is
-available, it opens a tracking issue and mentions the
-[configured maintainer](#check-github-settings-and-workflows).
+Once [configured](#check-github-settings-and-workflows), the
+[GitHub Actions watcher](.github/workflows/vllm-releases.yml) checks daily for stable releases newer
+than the [recommended default](internal/catalog/runtimes.yaml). Once the container digest is
+available, it opens a tracking issue and mentions the maintainer.
 
 To start the review in Codex, open the CLI checkout and enter this in **Codex chat**. Replace
 `0.36.0` with the version from the tracking issue.
@@ -88,12 +93,44 @@ Whichever method you use, check the following before deciding on live tests.
 
 #### Decide whether to run live tests
 
-| Finding                                              | Next step                                                                                                             |
-| ---------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------- |
-| No relevant benefit for users                        | Explain why and when to reconsider. Close the issue as deferred and skip AWS testing.                                 |
-| The digest changed or an offline check failed        | Investigate, fix or defer the candidate, and rerun offline checks before spending money.                              |
-| A new model meets a user requirement                 | Define the proposed [support expansion](#expand-inference-support) before selecting tests.                            |
-| The upgrade looks worthwhile and offline checks pass | Select workloads using the [promotion policy](test/qualification/policy.md#runtime-promotions) and estimate the cost. |
+**Would users benefit?** Prioritize a fix for a known deployment failure, a requested model or a
+meaningful reduction in GPU requirements or cost. Several smaller improvements to startup,
+reliability or performance on supported hardware can also justify testing. If deferring would put
+the default more than one stable release behind, prioritize the newest suitable candidate. Document
+the reason if you still defer. Changes limited to unrelated hardware or workloads rarely justify AWS
+spending on their own. Assess security fixes immediately and
+[handle sensitive details privately](#handle-a-security-report). Route new workloads through
+[support expansion](#expand-inference-support).
+
+**What could break?** Compare the entire change since the default, including LVX Deploy changes.
+Check every model family offline. Use the
+[runtime promotion policy](test/qualification/policy.md#runtime-promotions) to map affected behavior
+to live tests. Record one recommendation.
+
+| Recommendation     | When to use it                                                            | Next action                                                                             |
+| ------------------ | ------------------------------------------------------------------------- | --------------------------------------------------------------------------------------- |
+| Defer              | Limited benefit, or a newer candidate covers the same need                | Explain why, link the successor if applicable and say what would reopen the review.     |
+| Investigate        | A digest changed, a check failed or evidence is missing                   | Identify the blocker. Resolve it and repeat offline checks before requesting AWS tests. |
+| Qualify            | Offline checks pass and the impact is understood                          | Propose the representative suite plus any affected configurations.                      |
+| Full qualification | Offline checks pass and changes affect all families or cannot be isolated | Propose every configuration in the pinned campaign.                                     |
+
+A failed offline check can justify **Investigate** with a provisional full suite. It cannot justify
+starting that suite. A failed or blocked candidate can also be deferred if the reason is recorded.
+
+#### Make each decision visible
+
+Use the release tracking issue for the dated assessment. Include the user impact, offline results,
+selected tests and reasons, cost estimate or missing inputs, and next action. Distinguish a proposal
+from the maintainer's decision. If no issue exists, check the
+[watcher setup](test/qualification/runbook.md#enable-github-notifications) and prepare the text
+locally.
+
+Keep the [public release status](docs/03-guides/supported-inference.md#vllm-release-status) current
+when a review starts, a version is deferred or the default changes. Link the corresponding issue
+when available. Keep the default and newer versions visible. Older decisions stay in the issues.
+When deferring, close the issue with a reason and a condition for reconsideration. For example,
+“We're testing the newer release because it includes the same fixes. We'll revisit this version if
+the newer one blocks a supported workload.”
 
 ### Run AWS qualification
 
