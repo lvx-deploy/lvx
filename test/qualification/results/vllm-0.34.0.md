@@ -5,11 +5,11 @@ as authenticated APIs on AWS. Each completed 150 measured streaming requests wit
 separate small-model test on a T4 GPU also passed its deployment and recovery checks.
 
 **Review status:** these tests passed on several recorded development versions. Maintainer review
-and the choice of a final release test version are still pending. The CLI now defaults to
-`vllm@v0.34.0`; see [default selection](#default-selection). The results do not establish that every
-configuration passes on the current code or one final release version.
+is pending. The [December 27 quick start](#december-27-quick-start) failed on candidate `f81b719`.
+The CLI [defaults to vLLM 0.34.0](#default-selection). The results do not establish that every
+configuration passes on a single release candidate.
 
-This is the maintainer results summary, updated **December 24, 2026**. For a short introduction to
+This is the maintainer results summary, updated **December 27, 2026**. For a short introduction to
 the tested models, see [tested deployments](../../../docs/05-references/tested-deployments.md).
 
 ## What we tested
@@ -129,8 +129,7 @@ selected versions.
 
 This decision changes default selection; it does not approve the historical evidence as a final
 release matrix. No new live AWS run was authorized by this change. Final candidate review, an impact
-assessment, and required reruns or justified evidence reuse remain pending, including the updated
-Qwen2.5/G5 quick-start combination.
+assessment, and required reruns or justified evidence reuse remain pending.
 
 ## December 24 quick start
 
@@ -145,8 +144,46 @@ limits and cleanup checks. Maintainer review is pending.
 
 The separate [image recovery replay](feature-coverage.md#failures-and-corrections) built a Qwen2.5
 0.5B Instruct AMI on `g5.xlarge` with an 8,192-token context and 128 sequences. It used explicit
-settings and stopped at image readiness. The default quick start and its serving checks remain
-unverified.
+settings and stopped at image readiness. It did not exercise the default quick start or the API.
+
+## December 27 quick start
+
+**FAIL on first deployment.** The standalone macOS ARM64 CLI built from
+`f81b719250c9179b60d9775d8e4a5ffdf801af30` passed strict preflight and built a ready AMI.
+The service passed both CUDA probes and started inference. The load balancer stayed unhealthy.
+The local inference health check returned HTTP 200, but `lvx-auth` repeatedly exited while
+reading its missing S3 manifest. The installed sidecar matched the embedded binary and the role
+had read permission for the expected object.
+
+The pre-service check used the bucket recorded when the plan was built. On a new project it
+skipped the manifest write even though an earlier phase created the bucket. We stopped the
+readiness watch. The cleanup routine resumed deployment before deleting the service. With the
+bucket now recorded, the manifest appeared, the sidecar health check returned HTTP 200, and the
+service, endpoint and key became active. This recovery does not qualify the first deployment.
+Authenticated model listing, chat, streaming, usage and operational privacy assertions, and the
+settled no-op checks were **NOT RUN**.
+
+### December 27 inputs and disposition
+
+- The run used the [December 24 model and runtime pins](feature-coverage.md#december-24-g5-checks)
+  from the same campaign manifest. Both the image worker and the single fixed-capacity service used
+  `g5.xlarge` in `us-east-1`. The CLI selected the defaults with no runtime argument overrides.
+- One disposable project used two zones, one NAT gateway and a public HTTP endpoint. The limits
+  were two GPUs, eight G/VT vCPUs, four hours of work, two hours for cleanup and $30 total,
+  including $10 reserved for cleanup. Actual charges remain unreconciled.
+- CLI SHA-256 was `3c5b1272b462769c75ef04ab18e9dc795e0c745c3c0b075586d1a1f04e9de7ec`.
+  Linux AMD64 `lvx-auth` SHA-256 was
+  `ab22c28992fbf5a487dad65324defe29efb5d3d4b061359fea66ef646d5d0af4`.
+- **Cleanup passed.** The pre-delete audit, cascade teardown, post-delete audit and scoped purge
+  preview passed. Direct inventory confirmed both instances terminated and no live project
+  resources remained across compute, storage, networking, logs, secrets, IAM, bootstrap and ECR.
+  Four lingering tag records matched the terminated instances, deleted NAT gateway and removed
+  snapshot. The retained transcript scan found no sensitive payloads. No DNS or certificates
+  were used.
+- **Maintainer review pending.** An offline regression reproduced the incorrect order. The fix
+  accounts for storage created in the same plan. Repeat the quick start on a fresh project with
+  the corrected candidate before tagging a release. Earlier workload results remain specific to
+  their recorded candidates.
 
 ## Maintainer follow-up
 

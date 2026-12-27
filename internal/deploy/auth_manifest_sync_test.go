@@ -51,6 +51,15 @@ func TestNeedsPreServiceAuthManifestSync_ServiceCreate(t *testing.T) {
 	if !NeedsPreServiceAuthManifestSync(diff, project, false) {
 		t.Fatal("expected sync before new service")
 	}
+
+	diff.State = &types.Project{}
+	if NeedsPreServiceAuthManifestSync(diff, project, false) {
+		t.Fatal("unexpected sync without existing or planned storage")
+	}
+	diff.ProjectStorage.NeedsBucket = true
+	if !NeedsPreServiceAuthManifestSync(diff, project, false) {
+		t.Fatal("expected sync when the same deployment creates project storage")
+	}
 }
 
 func TestNeedsPreServiceAuthManifestSync_AfterEndpointDelete(t *testing.T) {

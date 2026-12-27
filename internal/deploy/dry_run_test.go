@@ -32,6 +32,12 @@ import (
 )
 
 func TestSimulateDeployPlan_ServiceCreate(t *testing.T) {
+	t.Run("existing bucket", func(t *testing.T) { testServiceCreatePreview(t, "bucket") })
+	t.Run("new bucket", func(t *testing.T) { testServiceCreatePreview(t, "") })
+}
+
+func testServiceCreatePreview(t *testing.T, bucket string) {
+	t.Helper()
 	enabled := true
 	planProj := &plan.Project{
 		ID: "prj-dryrun",
@@ -69,7 +75,7 @@ func TestSimulateDeployPlan_ServiceCreate(t *testing.T) {
 		ID: "prj-dryrun",
 		Provider: state.ProjectProvider{
 			AWS: &state.ProviderAWS{
-				Storage: state.Storage{BucketName: "bucket"},
+				Storage: state.Storage{BucketName: bucket},
 			},
 		},
 		Network: state.Network{
@@ -125,6 +131,9 @@ func TestSimulateDeployPlan_ServiceCreate(t *testing.T) {
 	out := buf.String()
 	if got := strings.Count(out, "Syncing 1 Service Auth Manifest"); got != 1 {
 		t.Fatalf("service create should simulate one pre-service auth sync, got %d:\n%s", got, out)
+	}
+	if strings.Index(out, "Syncing 1 Service Auth Manifest") > strings.Index(out, "Deploying Service") {
+		t.Fatalf("auth manifest must be synced before service startup:\n%s", out)
 	}
 	for _, want := range []string{
 		"Dry run",
