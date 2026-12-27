@@ -31,7 +31,9 @@ func NeedsPreServiceAuthManifestSync(diff *planner.DiffResult, project *types.Pr
 	if diff == nil || project == nil {
 		return false
 	}
-	if projectAuthManifestBucket(diff) == "" {
+	// The diff captures state before deployment. Storage runs before this
+	// phase, so a bucket created in this plan is also available for sync.
+	if !diff.ProjectStorage.NeedsBucket && projectAuthManifestBucket(diff) == "" {
 		return false
 	}
 	if len(BuildServiceAuthManifests(*project, time.Now().UTC())) == 0 {

@@ -12,7 +12,9 @@ The CLI skips phases that have no work. Within a phase, several operations can r
 2. **Prepare models and images.** Set up storage and credentials, stage models, remove eligible
    unused images, and build images.
 3. **Configure access.** Create or update the edge, delete keys and endpoints, synchronize
-   authentication when required, and reconnect existing endpoint routes.
+   authentication when required, and reconnect existing endpoint routes. Before starting a new
+   service, LVX Deploy writes its authentication manifest to the project bucket, even when the
+   same deployment creates the bucket.
 4. **Run service changes.** Delete affected services, provision instances, and watch readiness. Then
    delete models, remaining images, and network layers scheduled for removal.
 5. **Finish routing and keys.** Create or update endpoints, then create, rotate, or update keys.
