@@ -20,7 +20,7 @@ support.
 | Usage logging                   | LVX Deploy enabled and disabled logging and changed retention from 7 to 30 days and back to 7. Privacy checks passed.                                                                             | The test covered one service. Delivery durability, billing accuracy, and multi-instance behavior remain unverified.                                        |
 | Credentials and private models  | LVX Deploy added, refreshed, deleted, and restored Docker Hub credentials. It recognized HTTP 401 for an invalid token and fetched the pinned private model after refresh.                        | Token-exposure scans passed in the November 19 replay. [Credential coverage](#outstanding-qualification) remains partial.                                  |
 | Team access                     | AWS allowed trusted roles, denied new sessions for removed or untrusted roles, and restored access when trust returned. LVX Deploy detected role drift between plan and state.                    | One person used two roles in separate directories on November 19.                                                                                          |
-| Staging and recovery            | LVX Deploy reconciled detached staging work, handled cancellation and retry, recreated a manifest, and reused an image. It reported injected worker and quota failures.                           | Missing credentials could surface after network or storage creation.                                                                                       |
+| Staging and recovery            | LVX Deploy reconciled detached staging work, handled cancellation and retry, recreated a manifest, and reused an image. It reported injected worker and quota failures.                           | Missing credentials could surface after network or storage creation. See the [T4 retry](#december-27-t4-regression).                                       |
 | Inference catalog recovery      | LVX Deploy diagnosed the Mamba cache failure, recommended 128 sequences, saved the fix after a successful retry, and reused it on a fresh image that served authenticated inference.              | One pinned Qwen3.5 9B workload on `g6.2xlarge` in Ohio. The test covered the contribution preview and verified teardown.                                   |
 | Unrecognized image failure      | Staging showed one diagnosis hint. The local prompt passed privacy checks. Reducing the sequence limit to 128 produced a ready AMI and a repeatable contribution draft.                           | The December 24 replay used two builds on one image. The interactive question, service startup and requests were **NOT RUN**.                              |
 | Audit, prune, and local cleanup | Prune removed only the synthetic image-task prefix. Local purge and teardown with retained state succeeded after recovery.                                                                        | Guard objects, the bucket, and bootstrap resources survived pruning. Tag and name searches covered recognized ownership markers only.                      |
@@ -221,3 +221,9 @@ checks per project. Billing is pending.
   root snapshot were gone.
 - The [quick start](vllm-0.34.0.md#december-24-quick-start) allowed two GPUs, eight G/VT vCPUs and
   $30.
+
+### December 27 T4 regression
+
+The [vLLM 0.36.0 T4 run](vllm-0.36.0.md#aws-t4-regression) owns the worker interruption and
+retry check for this campaign. The CPU staging retry succeeded while the single T4 continued
+serving the smaller model. The runtime summary records both pins, the candidate and cleanup.

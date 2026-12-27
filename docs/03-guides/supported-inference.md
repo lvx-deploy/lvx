@@ -74,7 +74,7 @@ runtime.
 
 | vLLM                                                 | Status       | What this means                                                                           |
 | ---------------------------------------------------- | ------------ | ----------------------------------------------------------------------------------------- |
-| [0.36.0](https://github.com/lvx-deploy/lvx/issues/8) | Under review | We're checking text-only serving. AWS tests haven't started.                              |
+| [0.36.0](https://github.com/lvx-deploy/lvx/issues/8) | Under review | The first AWS regression passed. Seven configurations still need testing.                 |
 | [0.35.0](https://github.com/lvx-deploy/lvx/issues/7) | Deferred     | The 0.36.0 review covers these changes, so we're skipping a separate GPU test run.        |
 | 0.34.0                                               | Recommended  | Default for new images. See [tested deployments](../05-references/tested-deployments.md). |
 
