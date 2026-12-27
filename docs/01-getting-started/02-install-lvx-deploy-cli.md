@@ -23,9 +23,10 @@ brew upgrade lvx-deploy/tap/lvx
 lvx version
 ```
 
-To uninstall the CLI, run `brew uninstall lvx-deploy/tap/lvx`. **Uninstalling leaves your AWS
-resources running.** To stop charges for a deployment you no longer need, follow
-[Project teardown](../02-deployment/12-project-teardown.md) before uninstalling.
+To uninstall the CLI, run `brew uninstall lvx-deploy/tap/lvx`.
+
+**Uninstalling may leave AWS resources running.** To stop charges for a deployment you no longer
+need, follow [Project teardown](../02-deployment/12-project-teardown.md) before uninstalling.
 
 ### Install without Homebrew
 
