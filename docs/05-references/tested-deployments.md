@@ -3,8 +3,21 @@
 Seven configurations passed the November 2026 deployment tests on AWS. Each served an authenticated
 API and completed **150 measured streaming requests without failures**.
 
-**Final release review is pending.** These runs used different LVX Deploy candidates. Check
-[Supported inference](../03-guides/supported-inference.md) for the current support contract.
+These tests used different development builds. The full set of configurations still awaits review
+and was not retested on v0.1.0. Check [Supported inference](../03-guides/supported-inference.md) for
+the current support contract.
+
+## Quick start
+
+On December 27, 2026, the [quick start](../01-getting-started/03-quick-start.md) passed on commit
+[`570421f`](https://github.com/lvx-deploy/lvx/commit/570421f761f21c3e6a71a1b48dc1e08560760b10),
+released as [v0.1.0](https://github.com/lvx-deploy/lvx/releases/tag/v0.1.0). It used
+`Qwen/Qwen2.5-0.5B-Instruct` with the default `vllm@v0.34.0` settings and `g5.xlarge` for both the
+image worker and the service in `us-east-1`.
+
+The API rejected missing and invalid keys. With a valid key, the test listed models and received
+both streaming and non-streaming chat responses. A repeat deployment made no changes, and project
+teardown passed. This check did not repeat the November performance tests.
 
 ## Tested configurations
 
