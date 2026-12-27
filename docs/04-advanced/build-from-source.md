@@ -53,8 +53,9 @@ release.
 
 ## Install on your PATH
 
-**The copy replaces any existing `$HOME/.local/bin/lvx`.** For a release build, replace `./lvx` in
-the copy command with the path printed by the release script.
+**The copy replaces any existing `$HOME/.local/bin/lvx`.** If you built a release from source,
+replace `./lvx` in the copy command with the path printed by the release script. For a downloaded
+release, run the commands from the directory where you extracted `lvx`.
 
 ```bash
 mkdir -p "$HOME/.local/bin"
@@ -71,7 +72,10 @@ lvx version
 `lvx update` shows your installed version, upgrade instructions, and a link to the source
 repository. It doesn't check for releases or install them.
 
-Pre-release versions can change file formats. An older binary may be unable to read files saved by a
+If you installed with Homebrew, follow the
+[Homebrew upgrade instructions](../01-getting-started/02-install-lvx-deploy-cli.md#upgrade-or-uninstall).
+
+File formats can change between releases. An older binary may be unable to read files saved by a
 newer version.
 
 1. **Back up `lvx-plan.yaml` and `lvx-state.yaml` for each project.**

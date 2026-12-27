@@ -8,8 +8,9 @@ LVX Deploy is an open-source deployment engine for language models on AWS. Use t
 deploy compatible text-generation models from [Hugging Face](https://huggingface.co/) as
 authenticated APIs. [vLLM](https://vllm.ai/) runs the model and generates responses.
 
-**Pre-release** · [Quick start](docs/01-getting-started/03-quick-start.md) ·
-[Documentation](docs/index.md) · [Get help](docs/03-guides/troubleshooting-and-help.md)
+[Install](docs/01-getting-started/02-install-lvx-deploy-cli.md) ·
+[Quick start](docs/01-getting-started/03-quick-start.md) · [Documentation](docs/index.md) ·
+[Get help](docs/03-guides/troubleshooting-and-help.md)
 
 ## Why use LVX Deploy?
 
@@ -52,11 +53,19 @@ When deployment finishes, save the API key securely. Use the URL in the printed 
 
 ## Get started
 
+Install the CLI with [Homebrew](https://brew.sh/) on macOS (Apple silicon or Intel) or Linux
+(x86-64).
+
+```bash
+brew install lvx-deploy/tap/lvx
+lvx version
+```
+
+The release includes `lvx-auth` and runs without Go or a source checkout. For direct downloads and
+source builds, see the [installation guide](docs/01-getting-started/02-install-lvx-deploy-cli.md).
+
 1. [Set up AWS](docs/01-getting-started/01-aws-setup.md) and check the GPU quota in your region.
-2. [Build and install the CLI from source](docs/04-advanced/build-from-source.md) with Go 1.27.5 or
-   later. Development builds need Go and the checkout for image builds. Release builds include
-   `lvx-auth` and run independently of the checkout.
-3. [Follow the quick start](docs/01-getting-started/03-quick-start.md) to initialize the project,
+2. [Follow the quick start](docs/01-getting-started/03-quick-start.md) to initialize the project,
    bootstrap AWS access, configure Docker Hub credentials, and deploy your first API.
 
 ## Supported configurations
@@ -66,7 +75,7 @@ supports model listing and chat completions, including streaming responses.
 
 Check [supported inference](docs/03-guides/supported-inference.md) for model and runtime
 requirements. See [tested deployments](docs/05-references/tested-deployments.md) for the exact
-model, precision, and GPU combinations that passed pre-release tests.
+model, precision, and GPU combinations we tested on AWS.
 
 ## Documentation and help
 

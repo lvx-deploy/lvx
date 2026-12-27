@@ -20,9 +20,9 @@ request, then remove the deployment.
 
 ### Initialize the local plan
 
-With a release build, start in any writable directory. With a development build, start at the root
-of the LVX Deploy checkout and keep Go on your `PATH` so the CLI can build `lvx-auth`. The checkout
-ignores the `.lvx-deploy/` directory used below.
+If you installed with Homebrew or downloaded a release, start in any writable directory. With a
+development build, start at the root of the LVX Deploy checkout and keep Go on your `PATH` so the
+CLI can build `lvx-auth`. The checkout ignores the `.lvx-deploy/` directory used below.
 
 ```bash
 mkdir -p .lvx-deploy/my-lvx-project

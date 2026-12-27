@@ -4,8 +4,8 @@ In November 2026, LVX Deploy successfully built and served seven model/instance 
 as authenticated APIs on AWS. Each completed 150 measured streaming requests without failures. A
 separate small-model test on a T4 GPU also passed its deployment and recovery checks.
 
-**Review status:** these tests passed on several recorded development versions. Maintainer review
-is pending. The [December 27 quick start](#december-27-quick-start) failed on `f81b719` and
+The November tests used several development versions and still await maintainer review.
+The [December 27 quick start](#december-27-quick-start) failed on `f81b719` and
 [passed on a fresh project](#december-27-quick-start-rerun) after the fix in `570421f`.
 The CLI [defaults to vLLM 0.34.0](#default-selection). The results do not establish that every
 configuration passes on a single release candidate.
@@ -207,14 +207,15 @@ The standalone macOS ARM64 CLI deployed Qwen2.5 0.5B Instruct with vLLM 0.34.0 o
   instances, deleted NAT gateway and removed snapshot. The transcript scan found no credentials
   or user payloads. Actual charges remain unreconciled.
 
-**Maintainer decision pending.** This rerun covered the first deployment and teardown of the
+LVX Deploy [v0.1.0](https://github.com/lvx-deploy/lvx/releases/tag/v0.1.0) shipped from
+`570421f` on December 27, 2026. This rerun covered the first deployment and teardown of the
 [quick start](../../../docs/05-references/tested-deployments.md#quick-start). It did not repeat
 the November benchmarks, scaling, recovery or other model configurations. The runtime default
 and support scope are unchanged.
 
 ## Maintainer follow-up
 
-Before release promotion or expanding support claims:
+Before promoting another runtime or expanding support claims, complete the following review.
 
 - Choose the final code version and decide which tests to rerun based on changes since each recorded
   run. Record any justification for reusing earlier evidence.

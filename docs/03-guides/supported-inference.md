@@ -29,9 +29,10 @@ You can manage image builds, services, endpoints, and API keys through the CLI.
 
 ## Tested deployments
 
-[Recorded candidate tests](../05-references/tested-deployments.md) exercised specific model and GPU
-combinations on `vllm@v0.34.0`, the CLI default. They establish compatibility only for the recorded
-inputs. **Final release review is pending.**
+The [v0.1.0 quick start](../05-references/tested-deployments.md#quick-start) passed with
+`Qwen/Qwen2.5-0.5B-Instruct` on `g5.xlarge` using the default `vllm@v0.34.0`.
+[Earlier tests](../05-references/tested-deployments.md#tested-configurations) used different CLI
+revisions. Those results apply only to the recorded configurations and revisions.
 
 Separate candidate runs have exercised private and gated model delivery. See
 [Project credentials](project-credentials.md) for access requirements and qualification limits.
@@ -126,7 +127,7 @@ in the [release test evidence](../../test/qualification/README.md).
 
 ## Current limitations
 
-LVX Deploy is pre-release. The v0.1 inference contract excludes the following configurations.
+The v0.1 inference contract excludes the following configurations.
 
 - **Providers** other than AWS
 - **Runtimes** other than vLLM, including vLLM-Omni
