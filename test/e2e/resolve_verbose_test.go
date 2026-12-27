@@ -85,23 +85,30 @@ build_fixes:
 		t.Fatalf("incompatible runtime should fail without mutation: %s", badRuntime.Output)
 	}
 	for _, tc := range []struct {
-		name string
-		args []string
+		name    string
+		version string
+		args    []string
 	}{
-		{"omitted runtime", nil},
-		{"unversioned runtime", []string{"--runtime", "vllm"}},
-		{"explicit version and context", []string{"--runtime", "vllm@v0.34.0", "--runtime-arg", "max-model-len=8192"}},
+		{"omitted runtime", "v0.34.0", nil},
+		{"unversioned runtime", "v0.34.0", []string{"--runtime", "vllm"}},
+		{"explicit version and context", "v0.34.0", []string{"--runtime", "vllm@v0.34.0", "--runtime-arg", "max-model-len=8192"}},
+		{"qualification candidate", "v0.36.0", []string{"--runtime", "vllm@v0.36.0", "--runtime-arg", "max-model-len=8192"}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			h := NewTestHelper(t)
 			h.InitProject("text-only", "us-west-2").AssertSuccess(t)
 			args := append([]string{"image", "add", "Qwen/Qwen3.5-4B", "-n", "my-qwen-img", "--yes"}, tc.args...)
 			result := h.RunWithEnv(env, args...).AssertSuccess(t)
-			result.AssertNotContains(t, "This selection is outside our current tested baseline")
+			const warning = "This selection is outside our current tested baseline"
+			if tc.version == "v0.36.0" {
+				result.AssertContains(t, warning)
+			} else {
+				result.AssertNotContains(t, warning)
+			}
 			if h.ExtractIDWithPrefix(result.Output, idUtil.ImageIDPrefix) == "" {
 				t.Fatal("missing image ID")
 			}
-			for _, want := range []string{"tag: v0.34.0", "digest: sha256:e2e", "text_only: true", "reasoning_parser: qwen3"} {
+			for _, want := range []string{"tag: " + tc.version, "digest: sha256:e2e", "text_only: true", "reasoning_parser: qwen3"} {
 				if !strings.Contains(h.ReadPlanFile(), want) {
 					t.Fatalf("plan missing %q: %s", want, h.ReadPlanFile())
 				}

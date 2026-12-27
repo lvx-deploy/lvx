@@ -28,6 +28,7 @@ import (
 
 	"lvx-deploy/internal/catalog"
 	"lvx-deploy/internal/defaults"
+	"lvx-deploy/internal/deploy/providers/aws/workers/imagebuild"
 	"lvx-deploy/internal/inferencefix"
 	"lvx-deploy/internal/inferencepolicy"
 	"lvx-deploy/internal/repository"
@@ -226,6 +227,7 @@ func checkWorkloadCampaignImages(t *testing.T, name string) {
 			if err := validateWorkloadImage(spec, newImage()); err != nil {
 				t.Fatal(err)
 			}
+			checkCampaignLaunch(t, newImage(), row)
 			changes := map[string]func(*plan.Image){
 				"repository": func(i *plan.Image) { i.Resolved.Model.Source.HuggingFace.RepoID = "other/model" },
 				"revision":   func(i *plan.Image) { i.Resolved.Model.Source.HuggingFace.Revision = strings.Repeat("c", 40) },
@@ -269,6 +271,34 @@ func checkWorkloadCampaignImages(t *testing.T, name string) {
 				})
 			}
 		})
+	}
+}
+
+// Check the command that the image worker would run for every pinned campaign row.
+func checkCampaignLaunch(t *testing.T, img plan.Image, row workloadMatrixRow) {
+	t.Helper()
+	img.ModelID = "mdl-test1234"
+	img.Resolved.Runtime.UpstreamImageRef = "docker.io/vllm/vllm-openai"
+	dest, err := imagebuild.BuildImageAMIDestination(imagebuild.ImageBuildDestinationParams{
+		ProjectID: "prj-test1234", Image: img, Region: "us-east-1",
+		RegistryURI:   "123456789012.dkr.ecr.us-east-1.amazonaws.com",
+		HasStateModel: true, StateModel: state.Model{Status: state.ModelStatusReady},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := []string{"/opt/lvx/model", "--max-model-len=" + strconv.Itoa(row.MaxModelLen)}
+	if row.MaxNumSeqs > 0 {
+		want = append(want, "--max-num-seqs="+strconv.Itoa(row.MaxNumSeqs))
+	}
+	if row.TextOnly {
+		want = append(want, "--language-model-only", "--disable-mm-embeds")
+	}
+	if row.ReasoningParser != "" {
+		want = append(want, "--reasoning-parser", row.ReasoningParser)
+	}
+	if !reflect.DeepEqual(dest.ContainerStartCommand, want) || !strings.HasSuffix(dest.CachedImageURI, "@"+img.Resolved.Runtime.Digest) {
+		t.Fatalf("campaign launch %q at %q, want %q pinned to %s", dest.ContainerStartCommand, dest.CachedImageURI, want, img.Resolved.Runtime.Digest)
 	}
 }
 

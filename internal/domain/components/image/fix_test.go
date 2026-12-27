@@ -56,6 +56,12 @@ func TestBuiltInFixNoticeAndExplicitOverride(t *testing.T) {
 			t.Fatalf("override ignored: %+v", got)
 		}
 	}
+	candidate := target
+	candidate.Tag = "v0.36.0"
+	candidate.Digest = "sha256:690e6f539ad5745f0637f6eb0aff180733778e80c3a15fbed66952b131456aa2"
+	if got, err := o.settingsForAdd(t.Context(), candidate); err != nil || len(got.RuntimeArgs) != 0 || len(o.appliedFixes) != 0 {
+		t.Fatalf("candidate inherited the 0.34.0 scheduler fix: %+v, %v", got, err)
+	}
 	for _, instance := range []string{"g5.xlarge", "g6.xlarge", "g6e.2xlarge"} {
 		target.InstanceType = instance
 		if got, err := o.settingsForAdd(t.Context(), target); err != nil || len(got.RuntimeArgs) != 0 || len(o.appliedFixes) != 0 {

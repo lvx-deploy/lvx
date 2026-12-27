@@ -56,8 +56,8 @@ AWS worker.
 
 #### Text-only integration for selected architectures
 
-With `vllm@v0.34.0`, LVX Deploy can automatically configure recognized Qwen 3.5, Ministral 3, and
-Gemma 4 vision-language architectures for **text input only**.
+With the recommended `vllm@v0.34.0`, LVX Deploy can automatically configure recognized Qwen 3.5,
+Ministral 3, and Gemma 4 vision-language architectures for **text input only**.
 
 - **Qualification.** This integration remains unqualified. Test the exact checkpoint and instance
   type before production. Individual checkpoints may fail to load or fit.
@@ -90,10 +90,11 @@ The default matches the [tested deployments](../05-references/tested-deployments
 another vLLM release for compatible text-generation models. The CLI shows a notice when you select a
 version outside the tested baseline.
 
-**Some models require vLLM 0.34.0 in LVX Deploy.** The CLI enables the
-[text-only integration](#text-only-integration-for-selected-architectures) for recognized Qwen 3.5,
-Ministral 3, and Gemma 4 configurations only on `vllm@v0.34.0`. Selecting another version for those
-configurations blocks the image build.
+**Use vLLM 0.34.0 for the recommended text-only configuration.** The
+[0.36.0 qualification candidate](https://github.com/lvx-deploy/lvx/issues/8) also recognizes Qwen
+3.5, Ministral 3 and Gemma 4 for text-only testing when the resolved version is exactly
+`vllm@v0.36.0`. This candidate is unverified. Other versions still block the image build for these
+architectures. The automatic 0.34.0 scheduler fix does not carry over to 0.36.0.
 
 Even on the tested version, startup can depend on runtime settings. During testing, Qwen3.5 9B
 failed to start on `g6.2xlarge` (L4) because vLLM couldn't allocate enough cache. The test passed
