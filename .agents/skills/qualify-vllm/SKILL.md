@@ -48,10 +48,16 @@ as a read-only review.
 
 Only proceed with explicit approval for the frozen candidate and bounded AWS scope described in the
 runbook. Resolve missing limits before any AWS call. Follow the credential locator procedure without
-exposing values. Use the tracked candidate manifest explicitly for each row. Prepare one disposable
-project at a time, run preflight and the existing workload scenario, and verify teardown and direct
-inventory before starting another row. Stop new work on lost access, unsafe failures, exhausted
-bounds or unresolved cleanup. Recover only within the authorized scope.
+exposing values. Use the tracked candidate manifest explicitly. Keep the lifecycle regression in
+its own project. Include the separate CPU staging fixture in its approval. For representative rows,
+follow the shared compatibility campaign section of test/qualification/runbook.md. Confirm the
+ordered row IDs, peak limits, single spending ceiling, work deadline and cleanup reserve. Use the
+campaign runner once, never a loop of isolated tests. Preserve isolated mode for independent reruns.
+
+A shared setup failure blocks the group. Continue after an isolated assertion failure only when
+the runner verifies the reset. Stop on lost access, unsafe failures, exhausted limits or unresolved
+cleanup. Record unattempted rows separately and verify final teardown with direct inventory.
+Recover only within the authorized scope.
 
 Keep raw evidence private. Follow the retention policy and result template, preserving failures and
 cleanup exceptions. Report remaining gaps and the promotion recommendation separately. Require

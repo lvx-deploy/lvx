@@ -142,12 +142,16 @@ tracking issue or previous run grants no authorization.
 1. Check the [credential locator](test/qualification/runbook.md#qualification-credentials). Keep
    credentials and project files private.
 2. Follow [configuration and preflight](test/qualification/runbook.md#configure-and-preflight).
-   Select the exact campaign filename and row. Use a fresh disposable project for each row.
-3. Run the [workload tests](test/e2e/workload_matrix_aws_test.go) for one model and instance
-   combination at a time. [Capture results](test/qualification/runbook.md#execute-and-capture) for
-   startup, authenticated inference, recovery, privacy, and teardown.
-4. [Verify cleanup](test/qualification/runbook.md#cleanup-and-disposition) before moving on.
-   Incomplete cleanup leaves the row open.
+   Select the exact manifest and [test mode](test/qualification/policy.md#qualification-modes).
+   Run the lifecycle regression in its own disposable project. For compatibility, approve an
+   ordered set of rows, a single budget and a fresh project for the
+   [shared campaign](test/qualification/runbook.md#shared-compatibility-campaign).
+3. Run one configuration at a time. [Capture results](test/qualification/runbook.md#execute-and-capture)
+   for each row. Recheck the shared network, retained model pins, runtime cache and absence of
+   workload resources before continuing. The isolated test remains available for clean-room reruns.
+4. [Verify final cleanup](test/qualification/runbook.md#cleanup-and-disposition) for each project.
+   A failed prerequisite blocks the group. Record unattempted rows as `NOT RUN`. Unverified
+   teardown leaves the campaign open.
 5. Update the [qualification records](test/qualification/README.md) using the
    [results template](test/qualification/result-template.md). Preserve failures, corrections, and
    cleanup exceptions. Keep raw evidence outside the checkout.

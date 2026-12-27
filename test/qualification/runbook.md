@@ -84,12 +84,17 @@ run's identity, budget, or permission is not authorization for a new run. Run of
 tests/build/vet, freeze a clean reviewed candidate, and retain source and binary hashes. A reviewed
 diagnostic patch must be disclosed and does not replace the final clean-candidate gate.
 
-Use a unique bootstrapped project exactly one directory below `.lvx-deploy/live/`. For a workload
-row, prepare only the pending pinned image and credentials expected by
-[the scenario](../e2e/workload_matrix_aws_test.go); it owns image/edge/service provisioning and
-teardown. Avoid unrelated plan intent. Do not compose resource-owning Go scenarios expecting them to
-share a project. Manual combined runs may reuse compatible settled resources only when their
-assertions and cleanup ownership are explicitly defined.
+Use a unique bootstrapped project exactly one directory below `.lvx-deploy/live/`. Choose a
+[qualification mode](policy.md#qualification-modes) before preparing the plan.
+
+- **Isolated row.** Prepare only the pending pinned image and credentials expected by
+  [the isolated scenario](../e2e/workload_matrix_aws_test.go). It owns provisioning and teardown.
+  For `regression`, include the pinned [Qwen2.5 7B CPU staging fixture](../e2e/workload_failure_helpers_test.go)
+  in the approval alongside the 0.5B serving model. The staging test interrupts a CPU worker and
+  retries the download.
+- **Shared campaign.** Prepare credentials only. Follow the [campaign steps](#shared-compatibility-campaign)
+  below. Do not launch isolated tests against this project. The campaign owns the network,
+  sequential workloads and final teardown.
 
 Check the planned image against the campaign row, including `max_model_len` and `max_num_seqs`.
 Supply a nonzero sequence limit explicitly if the selected build has no matching automatic fix. For
@@ -135,7 +140,7 @@ Use a private run sheet, not copied historical account values. The
 | `LVX_E2E_AWS_REQUIRE_HUGGING_FACE_TOKEN=1`                                                          | Required for rows with private or gated acquisition                               |
 | `LVX_E2E_AWS_EXPECT_DNS_ZONE`, `LVX_E2E_AWS_DNS_CONTROL_CONFIRMED=1`                                | Exact zone and verified control for an HTTPS row                                  |
 
-For workload execution also set `LVX_E2E_AWS_RUN_WORKLOAD_MATRIX=1` and `LVX_E2E_AWS_WORKLOAD_ROW`.
+For **isolated** workload execution also set `LVX_E2E_AWS_RUN_WORKLOAD_MATRIX=1` and `LVX_E2E_AWS_WORKLOAD_ROW`.
 `LVX_E2E_AWS_WORKLOAD_MANIFEST` selects a tracked filename under
 [campaigns](../e2e/testdata/qualification/campaigns/), defaulting to `vllm-0.34.0.json`; it is not
 an arbitrary path. Optional `LVX_E2E_AWS_WORKLOAD_REVISION` and
@@ -155,7 +160,7 @@ selected-zone offerings, credential/access lifetime, required model terms/access
 DNS prerequisite. An offering is not a capacity reservation. A prerequisite block is not a pass or
 permission to change inputs.
 
-With the reviewed environment and project prepared, run from the frozen source:
+For an isolated row, run these commands from the frozen source after preparing the project.
 
 ```bash
 python3 scripts/qualification-env.py --dockerhub -- go test ./test/e2e \
@@ -181,6 +186,74 @@ scenarios owns a disposable project through teardown and inventory.
 | [Concurrent images](../e2e/concurrent_images_aws_test.go)     | `LVX_E2E_AWS_RUN_CONCURRENT_IMAGES=1`   | Two pending pinned image builds, two-GPU ceiling, Docker Hub token                                            |
 | [Concurrent services](../e2e/concurrent_services_aws_test.go) | `LVX_E2E_AWS_RUN_CONCURRENT_SERVICES=1` | One READY image, settled edge, two pending service/endpoint/key branches with distinct paths, two-GPU ceiling |
 | [Model diversity](../e2e/model_diversity_aws_test.go)         | `LVX_E2E_AWS_RUN_MODEL_DIVERSITY=1`     | One pending pinned TinyLlama image, edge disabled, one-GPU ceiling, Docker Hub token                          |
+
+### Shared compatibility campaign
+
+Use [TestWorkloadCampaignAWS](../e2e/workload_campaign_aws_test.go) for a single approved batch
+of representative rows. The isolated lifecycle regression owns the disruptive checks listed in
+[qualification modes](policy.md#qualification-modes). Record the regression revision and decision
+on any earlier evidence before counting the campaign toward promotion.
+
+1. Freeze the clean commit and tracked manifest. Review their hashes, ordered row IDs, all model
+   and runtime pins, GPU offerings in the planned zones, quotas, model access and session lifetime.
+   Approve a temporary public HTTP endpoint per row, fresh keys and synthetic traffic.
+2. Price the **whole batch**. Include bootstrap, network uptime between rows, retained weights
+   and caches, image builds, two-instance overlap, temporary load generators, retries and cleanup.
+   Use one set of the workload budget variables above. Require a finite USD ceiling. Start the
+   clock before bootstrap. The work window includes row resets. Reserve separate time and money
+   for the final teardown. Split the batch if it cannot fit the approved window.
+3. Initialize and bootstrap one disposable project. Configure Docker Hub and any required Hugging
+   Face credentials. Leave the edge, models, images, services, endpoints and keys unplanned.
+   Supply the project, account, region, profile, live opt-in and credential settings above. Use
+   a new absolute, empty, owner-only evidence directory outside both the project and checkout.
+4. Set the controls below. The runner performs strict preflight on the empty project, before
+   deploying the network, before image and service provisioning, and after each reset. The
+   operator owns cleanup of any partial bootstrap or rejected initial handoff. Confirm identity
+   before recovering such a project.
+
+| Variable | Required value |
+| --- | --- |
+| `LVX_E2E_AWS_RUN_WORKLOAD_CAMPAIGN` | `1` in addition to `LVX_E2E_AWS=1` |
+| `LVX_E2E_AWS_CAMPAIGN_COMMIT` | Reviewed full source commit |
+| `LVX_E2E_AWS_CAMPAIGN_MANIFEST_SHA256` | Reviewed SHA-256 of the tracked manifest |
+| `LVX_E2E_AWS_WORKLOAD_MANIFEST` | Explicit filename, for example `vllm-0.36.0.json` |
+| `LVX_E2E_AWS_WORKLOAD_ROWS` | Ordered distinct IDs, for example `general-g5,general-g6` |
+| `LVX_E2E_AWS_MAX_GPU_INSTANCES` | Highest approved row maximum, two for this pair |
+| `LVX_E2E_AWS_MAX_GVT_VCPUS` | Highest approved row maximum, 16 for this pair |
+
+Unset `LVX_E2E_AWS_RUN_WORKLOAD_MATRIX`, `LVX_E2E_AWS_WORKLOAD_ROW`,
+`LVX_E2E_AWS_WORKLOAD_REVISION` and `LVX_E2E_AWS_PREFLIGHT_INSTANCE_TYPE`. The manifest supplies
+each row's revision, instance type, context and sequence limit. The G5/G6 example uses the same
+Qwen3.5 9B revision with 128 sequences and separate builds on each GPU. The per-row ceilings
+remain 8 and 16 G/VT vCPUs respectively. This example grants no authorization.
+
+After approval, set `QUALIFICATION_TEST_TIMEOUT` to cover the entire work and cleanup windows
+plus local build time. Add `--huggingface` after `--dockerhub` for gated access.
+
+```bash
+python3 scripts/qualification-env.py --dockerhub -- go test ./test/e2e \
+  -run '^TestWorkloadCampaignAWS$' -count=1 -v -timeout "$QUALIFICATION_TEST_TIMEOUT"
+```
+
+**What stays between rows.** The runner deploys the foundation and single-NAT edge once. Storage
+and the runtime cache can appear on first use. It retains only approved, ready model revisions
+and reuses matching weights. Each row gets a fresh image, service, endpoint and key. The runner
+removes the image and dependents, verifies cloud absence and requires an unchanged shared
+network, a clean audit, a no-op plan, healthy storage and the pinned ECR digest.
+
+**What stops the campaign.** Failed setup blocks every row. Only a context-boundary or reasoning
+assertion failure can continue after all other checks and reset pass. The failed row stays failed.
+An uncertain model startup, quota or credential problem, privacy failure, missed deadline, evidence
+error or incomplete cleanup stops further work. The runner attempts one final project cascade
+within the cleanup reserve. It checks for remaining project instances, NAT gateways, AMIs,
+volumes, snapshots and launch templates alongside the audit and scoped purge preview. If the
+process is interrupted, inspect the retained state and recover the original project before
+starting another approved batch.
+
+Review `campaign.json` for setup, row and teardown outcomes. Each row has its own private directory
+for results and measurements. A completed batch still requires [direct inventory and privacy
+review](#cleanup-and-disposition). Report unattempted rows as `NOT RUN`. For a restart, select
+only the rows that still need work in a newly approved project. Never adopt an abandoned project.
 
 ### Inference catalog recovery
 
@@ -242,17 +315,20 @@ suggestion, and check the scope against the campaign with `TestQualificationBuil
 
 ### Serving workload checks
 
-Build the image and wait for it to become ready. Deploy the edge and wait for it to settle before
-deploying the service, endpoint, and key. Test detach and resume while work is in progress and
-verify that the task, worker, or service keeps the same identity.
+For an isolated run, build the image and then deploy the edge. A shared campaign deploys the
+edge before the first build. Wait for both the image and edge to settle before deploying the
+service, endpoint and key. Test detach and resume during the build and service deployment.
+Verify that the task, worker and service keep their identities.
 
-Workload checks assert pinned/effective configuration, API shapes and streaming, auth, context
-boundaries, usage/operational privacy, CUDA/dtype, no-op, key limits, rotation, scale/restore,
-replacement behavior, and applicable family probes. Failure/retry belongs to the internal
-regression; public rows add measurements and overlap. The harness continues independent checks only
-when safe and gives cleanup an independent context. `results.json` includes candidate/binary and
-manifest identities, applicability, controls, and ordered outcomes; it is private input to the
-sanitized [results template](result-template.md), not an automatic public artifact.
+Every serving row checks effective configuration, authenticated inference and streaming, context
+boundaries, usage and operational privacy, CUDA startup, execution precision and a no-op plan.
+Representative rows add measurements, overlap and applicable family probes. Isolated runs also
+exercise key limits, rotation, scale to zero, restoration and replacement. Only the regression
+exercises deliberate staging failure and retry.
+
+The runner reserves a separate cleanup window for the project. Each private `results.json`
+identifies the mode, candidate, binaries, manifest, applicable checks, controls and ordered
+outcomes. Use it to update the [results template](result-template.md) after reviewing the evidence.
 
 The overlap check suspends `AZRebalance` if active, restores the original state after returning to
 one instance, and leaves it suspended until teardown on failure. Record the state; this does not

@@ -24,6 +24,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
@@ -47,6 +48,9 @@ func TestWorkloadMatrixAWS(t *testing.T) {
 
 func runWorkloadScenario(t *testing.T, recovery bool) {
 	t.Helper()
+	if os.Getenv(envRunCampaign) != "" || os.Getenv(envCampaignRows) != "" {
+		t.Fatal("isolated workloads cannot run with campaign controls")
+	}
 	spec, budget, err := loadWorkloadRunConfig(os.Getenv)
 	if err != nil {
 		t.Fatal(err)
@@ -57,7 +61,7 @@ func runWorkloadScenario(t *testing.T, recovery bool) {
 		}
 	}
 	publicWorkload := !recovery && spec.Row.Purpose == "representative-workload"
-	requiresFP8 := spec.Row.NativeFP8
+
 	if publicWorkload && (spec.MaxGPUInstances != spec.Row.MaxGPUInstances || spec.MaxGVTvCPUs != spec.Row.MaxGVTvCPUs) {
 		t.Fatal("workload bounds do not match the reviewed campaign row")
 	}
@@ -140,6 +144,38 @@ func runWorkloadScenario(t *testing.T, recovery bool) {
 	if !supervised {
 		disarmFallback = registerModelDiversityFailureCleanup(t, h, repo, project)
 	}
+	run := workloadRun{h: h, repo: repo, project: project, root: root, runner: runner, commit: commit, cliHash: cliHash, sidecarHash: sidecarHash}
+	results, runErr := run.executeRow(context.Background(), spec, budget, preflight, evidenceDir, image, recovery, nil)
+	if len(results) > 0 && results[len(results)-1].Name == "cascade cleanup and absence" && results[len(results)-1].Status == "PASS" {
+		disarmFallback()
+	}
+	if runErr != nil {
+		t.Fatal(runErr)
+	}
+}
+
+// Both live modes exercise the same pinned image, serving and measurement code.
+// Only the campaign owns a project across multiple rows.
+type workloadRun struct {
+	h                    *TestHelper
+	repo                 *repository.ProjectRepository
+	project              liveAWSProject
+	root                 string
+	runner               liveProcessRunner
+	commit               []byte
+	cliHash, sidecarHash string
+}
+
+func (run workloadRun) executeRow(workCtx context.Context, spec workloadMatrixSpec, budget workloadBudget, preflight liveScenarioPreflightConfig, evidenceDir string, image plan.Image, recovery bool, shared *sharedWorkloadProject) ([]workloadResult, error) {
+	h, repo, project, root, runner := run.h, run.repo, run.project, run.root, run.runner
+	t, commit, cliHash, sidecarHash := h.t, run.commit, run.cliHash, run.sidecarHash
+	var err error
+	publicWorkload := !recovery && spec.Row.Purpose == "representative-workload"
+	requiresFP8 := spec.Row.NativeFP8
+	captureSince := budget.Started.Add(-time.Minute)
+	if shared != nil {
+		captureSince = shared.rowStarted
+	}
 	scope := liveInventoryScope{ProjectID: project.ProjectID, Region: project.Region, Profile: project.Profile}
 	client := &http.Client{Timeout: 2 * time.Minute}
 	var imageIdentity concurrentImageIdentity
@@ -156,18 +192,22 @@ func runWorkloadScenario(t *testing.T, recovery bool) {
 	if publicWorkload {
 		generator, err = newWorkloadGenerator(runner, scope, project.AccountID)
 		if err != nil {
-			t.Fatal(err)
+			return nil, err
 		}
-		t.Cleanup(func() {
-			if generatorClean {
-				return
-			}
-			ctx, cancel := context.WithTimeout(context.Background(), spec.CleanupTimeout)
-			defer cancel()
-			if err := generator.cleanupAndRevoke(ctx); err != nil {
-				t.Errorf("generator fallback cleanup failed: %v", err)
-			}
-		})
+		if shared == nil {
+			t.Cleanup(func() {
+				if generatorClean {
+					return
+				}
+				ctx, cancel := context.WithTimeout(context.Background(), spec.CleanupTimeout)
+				defer cancel()
+				if err := generator.cleanupAndRevoke(ctx); err != nil {
+					t.Errorf("generator fallback cleanup failed: %v", err)
+				}
+			})
+		} else {
+			shared.generator = generator
+		}
 	}
 	disableThinking := spec.Row.DisableThinking
 	keyRate := 60
@@ -249,7 +289,7 @@ func runWorkloadScenario(t *testing.T, recovery bool) {
 			serviceIdentity, err = runWorkloadServiceDeploy(ctx, h, repo, runner, scope, scenario, true)
 			if err != nil {
 				if publicWorkload {
-					diagnosticCtx, diagnosticCancel := context.WithTimeout(context.Background(), 3*time.Minute)
+					diagnosticCtx, diagnosticCancel := context.WithTimeout(workCtx, 3*time.Minute)
 					diagnosticErr := captureWorkloadServiceBootDiagnostic(diagnosticCtx, runner, scope, serviceID, evidenceDir)
 					diagnosticCancel()
 					if diagnosticErr != nil {
@@ -421,7 +461,7 @@ func runWorkloadScenario(t *testing.T, recovery bool) {
 				if stop == nil {
 					return err
 				}
-				cleanupCtx, cancel := context.WithTimeout(context.Background(), 3*time.Minute)
+				cleanupCtx, cancel := context.WithTimeout(workCtx, 3*time.Minute)
 				defer cancel()
 				hit, cleanupErr := stop(cleanupCtx)
 				if hit {
@@ -433,7 +473,7 @@ func runWorkloadScenario(t *testing.T, recovery bool) {
 				ctx, cancel := context.WithTimeout(ctx, 110*time.Minute)
 				defer cancel()
 				defer func() {
-					cleanupCtx, cleanupCancel := context.WithTimeout(context.Background(), 15*time.Minute)
+					cleanupCtx, cleanupCancel := context.WithTimeout(workCtx, 15*time.Minute)
 					defer cleanupCancel()
 					cleanupErr := generator.cleanupAndRevoke(cleanupCtx)
 					generatorClean = cleanupErr == nil
@@ -525,13 +565,20 @@ func runWorkloadScenario(t *testing.T, recovery bool) {
 		provision = append(recoverySteps, provision...)
 		overlapEvidence = workloadOverlapEvidence{State: "not-applicable"}
 	}
+	if shared != nil {
+		provision = slices.DeleteFunc(provision, func(step workloadStep) bool { return step.Name == "network edge" })
+		checks = compatibilityChecks(checks)
+	}
+	var evidenceErr error
+	rowCtx, stopRow := context.WithCancel(workCtx)
+	defer stopRow()
 	captureIndex := 0
 	capture := func(label string, cause error) error {
 		captureIndex++
 		values := append([]string{token, oldToken, clientIP, finalClientIP, workloadSyntheticPrompt, strings.Repeat("x ", 128)}, privateOutputs...)
-		captureCtx, captureCancel := context.WithTimeout(context.Background(), time.Minute)
+		captureCtx, captureCancel := context.WithTimeout(workCtx, time.Minute)
 		defer captureCancel()
-		return captureWorkloadEvidence(captureCtx, runner, scope, project.Dir, evidenceDir, captureIndex, label, serviceIdentity.ServiceID, budget.Started.Add(-time.Minute), values, cause)
+		return captureWorkloadEvidence(captureCtx, runner, scope, project.Dir, evidenceDir, captureIndex, label, serviceIdentity.ServiceID, captureSince, values, cause)
 	}
 	wrapEvidence := func(steps []workloadStep) []workloadStep {
 		out := make([]workloadStep, len(steps))
@@ -543,6 +590,10 @@ func runWorkloadScenario(t *testing.T, recovery bool) {
 				err := fn(ctx)
 				if err != nil {
 					if captureErr := capture(label, err); captureErr != nil {
+						evidenceErr = captureErr
+						if shared != nil {
+							stopRow()
+						}
 						return errors.Join(err, captureErr)
 					}
 				}
@@ -557,8 +608,20 @@ func runWorkloadScenario(t *testing.T, recovery bool) {
 		captureErr := capture("before cleanup", nil)
 		var generatorErr error
 		if generator != nil && !generatorClean {
+			if shared != nil {
+				ctx = workCtx
+			}
 			generatorErr = generator.cleanupAndRevoke(ctx)
 			generatorClean = generatorErr == nil
+		}
+		if shared != nil {
+			if generatorClean {
+				shared.generator = nil
+			}
+			if captureErr != nil || generatorErr != nil || evidenceErr != nil {
+				return errors.Join(captureErr, generatorErr, evidenceErr)
+			}
+			return shared.reset(workCtx, image.ID, imageIdentity, serviceIdentity)
 		}
 		cleanupErr := cleanupWorkloadProject(ctx, h, repo, runner, scope, project.AccountID, imageIdentity, serviceIdentity)
 		return errors.Join(captureErr, generatorErr, cleanupErr)
@@ -572,22 +635,18 @@ func runWorkloadScenario(t *testing.T, recovery bool) {
 		}
 		cleanup = recordRecoveryStep(evidenceDir, cleanup, true)
 	}
-	results, runErr := executeBoundedWorkload(context.Background(), spec, budget, provision, checks, cleanup)
+	if shared != nil {
+		cleanup.Name = "row cleanup and shared project verification"
+	}
+	results, runErr := executeBoundedWorkload(rowCtx, spec, budget, provision, checks, cleanup)
 	for _, result := range results {
 		t.Logf("%s: %s", result.Name, result.Status)
 	}
-	summary, err := json.MarshalIndent(map[string]any{"schema_version": 1, "inference_recovery": recovery, "campaign_id": spec.Campaign.CampaignID, "manifest_path": spec.ManifestPath, "manifest_sha256": spec.ManifestSHA256, "row": spec.Row.ID, "model": spec.Row.Model, "model_revision": spec.Revision, "runtime_version": spec.Campaign.RuntimeVersion, "runtime_digest": spec.RuntimeDigest, "source_commit": strings.TrimSpace(string(commit)), "cli_sha256": cliHash, "sidecar_sha256": sidecarHash, "overlap_control": overlapEvidence, "applicability": map[string]any{"reasoning_probe": map[string]any{"applicable": spec.Row.ReasoningProbe && !recovery, "reason": "selected by campaign capability"}, "media_rejection_probe": map[string]any{"applicable": spec.Row.MediaProbe && !recovery, "reason": "selected for text-only integration"}, "worker_failure_retry": map[string]any{"applicable": !publicWorkload && !recovery, "reason": "internal regression profile"}}, "results": results}, "", "  ")
+	summary, err := json.MarshalIndent(map[string]any{"schema_version": 1, "inference_recovery": recovery, "shared_project": shared != nil, "campaign_id": spec.Campaign.CampaignID, "manifest_path": spec.ManifestPath, "manifest_sha256": spec.ManifestSHA256, "row": spec.Row.ID, "model": spec.Row.Model, "model_revision": spec.Revision, "runtime_version": spec.Campaign.RuntimeVersion, "runtime_digest": spec.RuntimeDigest, "source_commit": strings.TrimSpace(string(commit)), "cli_sha256": cliHash, "sidecar_sha256": sidecarHash, "overlap_control": overlapEvidence, "applicability": map[string]any{"reasoning_probe": map[string]any{"applicable": spec.Row.ReasoningProbe && !recovery, "reason": "selected by campaign capability"}, "media_rejection_probe": map[string]any{"applicable": spec.Row.MediaProbe && !recovery, "reason": "selected for text-only integration"}, "worker_failure_retry": map[string]any{"applicable": !publicWorkload && !recovery, "reason": "internal regression profile"}}, "results": results}, "", "  ")
 	if err != nil || os.WriteFile(filepath.Join(evidenceDir, "results.json"), summary, 0600) != nil {
-		t.Error("could not write private qualification result summary")
+		return nil, fmt.Errorf("could not write private qualification result summary")
 	}
-	if len(results) > 0 && results[len(results)-1].Name == cleanup.Name && results[len(results)-1].Status == "PASS" {
-		disarmFallback()
-	}
-	token, oldToken, clientIP, finalClientIP = "", "", "", ""
-	privateOutputs = nil
-	if runErr != nil {
-		t.Fatal(runErr)
-	}
+	return results, runErr
 }
 
 func validateRegressionStart(spec workloadMatrixSpec, p plan.Project, s state.Project) (plan.Image, error) {

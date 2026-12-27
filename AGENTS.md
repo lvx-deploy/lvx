@@ -138,6 +138,12 @@ decision with a reason and next step for each version. Keep the
 [release status](docs/03-guides/supported-inference.md#vllm-release-status) consistent with
 maintainer decisions. Get authorization before posting, running AWS tests or promoting a runtime.
 
+Keep lifecycle regression isolated. For approved compatibility rows, follow the
+[shared campaign procedure](test/qualification/runbook.md#shared-compatibility-campaign).
+One runner owns the project, budget and final teardown. Stop if shared setup fails or a row
+cannot restore the verified baseline. Keep unattempted rows marked `NOT RUN` and report cleanup
+separately. Never chain isolated AWS scenarios in a shared project.
+
 ## Documentation and qualification
 
 - Follow the [documentation writing style](CONTRIBUTING.md#documentation-writing-style). Make

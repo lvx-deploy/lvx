@@ -92,6 +92,31 @@ benchmarks for every upstream release. Record actual reruns and gaps, and obtain
 tied to the final candidate before changing defaults or public support. Discovery and release
 numbering do not promote a runtime automatically.
 
+### Qualification modes
+
+**Lifecycle regression.** Run `regression` in a fresh project once per frozen candidate. It owns
+cold provisioning, deployment recovery, rate limits, key rotation, scale to zero, restoration,
+replacement checks and deliberate CPU staging failure and retry. Record the exact candidate for
+that evidence. When only the harness changes, review the diff before reusing earlier evidence.
+Record what was reused and why, or rerun the regression. Never relabel an earlier pass.
+
+**Runtime compatibility.** Use one [shared campaign](runbook.md#shared-compatibility-campaign)
+for an approved group of representative rows. Keep separate image builds on each specified GPU.
+An AMI built on G5 and served on G6 would leave the G6 build untested. Reuse staged weights only
+for the same repository and revision. Each row owns its service, endpoint, key, load generator,
+measurements, applicable reasoning and media probes, and two-instance overlap. Check startup,
+authentication, streaming, context, execution precision, privacy and no-op deployment on every row.
+
+**Isolation.** Use the existing single-row test for cold-cache checks, uncertain shared state,
+failure reproduction or changes to shared behavior. It also exercises key and replacement checks
+on that configuration. Add isolated coverage when a change could affect the shared lifecycle
+differently on another GPU or model.
+
+A failed shared prerequisite blocks the campaign. Mark untouched rows `NOT RUN`. A local failure
+remains a failure even if later rows pass. Stop on unsafe or ambiguous failures and on any failed
+reset. Report final cleanup separately. All required checks and project inventories must pass
+before recommending promotion.
+
 ## Support expansion
 
 A new workload, hardware class, runtime, or API route must meet all five gates:
