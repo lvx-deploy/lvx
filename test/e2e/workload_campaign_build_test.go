@@ -106,6 +106,7 @@ func (c *sharedWorkloadProject) build(ctx context.Context, rows []workloadMatrix
 		captureErr := captureWorkloadEvidence(capture, c.runner, c.scope, c.project.Dir, dir, 1, "campaign build batch", "", since, nil, err)
 		cancel()
 		if err != nil || captureErr != nil {
+			c.h.t.Logf("Build batch stopped. Check the private checkpoint at %s.", filepath.Join(dir, "001"))
 			return errors.Join(err, captureErr)
 		}
 		rows = rows[len(batch):]

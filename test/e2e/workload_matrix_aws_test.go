@@ -48,6 +48,7 @@ func TestWorkloadMatrixAWS(t *testing.T) {
 
 func runWorkloadScenario(t *testing.T, recovery bool) {
 	t.Helper()
+	reportWorkloadPaths(t, "results.json")
 	if os.Getenv(envRunCampaign) != "" || os.Getenv(envCampaignRows) != "" || os.Getenv(envBuildConcurrency) != "" {
 		t.Fatal("isolated workloads cannot run with campaign controls")
 	}
@@ -94,6 +95,13 @@ func runWorkloadScenario(t *testing.T, recovery bool) {
 	if err := checkLiveSourceClean(context.Background(), runner, root); err != nil {
 		t.Fatal(err)
 	}
+	commit, err := runner.Run(context.Background(), "git", "-C", root, "rev-parse", "HEAD")
+	if err != nil || !workloadRevisionPattern.MatchString(strings.TrimSpace(string(commit))) {
+		t.Fatal("resolve frozen candidate commit")
+	}
+	if err := checkQualificationWorkspace(root, project.Dir, evidenceDir, strings.TrimSpace(string(commit)), "isolated", []workloadMatrixSpec{spec}); err != nil {
+		t.Fatal(err)
+	}
 	manifestTracked := filepath.Join("test", "e2e", spec.ManifestPath)
 	if _, err := runner.Run(context.Background(), "git", "-C", root, "ls-files", "--error-unmatch", "--", manifestTracked); err != nil {
 		t.Fatal("campaign manifest must be tracked in the frozen candidate")
@@ -132,10 +140,6 @@ func runWorkloadScenario(t *testing.T, recovery bool) {
 	cancel()
 	if err != nil {
 		t.Fatal(err)
-	}
-	commit, err := runner.Run(context.Background(), "git", "-C", root, "rev-parse", "HEAD")
-	if err != nil || !workloadRevisionPattern.MatchString(strings.TrimSpace(string(commit))) {
-		t.Fatal("resolve frozen candidate commit")
 	}
 	t.Logf("candidate commit=%s CLI sha256=%s sidecar sha256=%s row=%s model_revision=%s runtime_digest=%s", strings.TrimSpace(string(commit)), cliHash, sidecarHash, spec.Row.ID, spec.Revision, spec.RuntimeDigest)
 	disarmFallback := func() {}
@@ -589,6 +593,9 @@ func (run workloadRun) executeRow(workCtx context.Context, spec workloadMatrixSp
 	captureIndex := 0
 	capture := func(label string, cause error) error {
 		captureIndex++
+		if cause != nil {
+			h.t.Logf("Workload step failed. Check the private checkpoint at %s.", filepath.Join(evidenceDir, fmt.Sprintf("%03d", captureIndex)))
+		}
 		values := append([]string{token, oldToken, clientIP, finalClientIP, workloadSyntheticPrompt, strings.Repeat("x ", 128)}, privateOutputs...)
 		captureCtx, captureCancel := context.WithTimeout(workCtx, time.Minute)
 		defer captureCancel()

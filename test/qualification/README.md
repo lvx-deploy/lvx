@@ -20,6 +20,8 @@ tested. Those results don't establish that the first public commit passed the sa
 
 To plan or run live checks, use the [qualification policy](policy.md) and [runbook](runbook.md).
 
+For the live plan, state, test progress and logs, [find the private project workspace](runbook.md#find-a-qualification-project).
+
 After each run, update the runtime version summary or the shared feature summary. Use the
 [template](result-template.md) and follow the [retention policy](policy.md#results-and-retention).
 Full reports stay in [private evidence storage](runbook.md#original-evidence).

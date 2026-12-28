@@ -37,6 +37,7 @@ import (
 func TestWorkloadCampaignAWS(t *testing.T) {
 	skipUnlessLiveAWS(t)
 	requireLiveAWSScenario(t, envRunCampaign)
+	reportWorkloadPaths(t, "campaign.json")
 	specs, budget, err := loadSharedRows(os.Getenv)
 	if err != nil {
 		t.Fatal(err)
@@ -60,6 +61,9 @@ func TestWorkloadCampaignAWS(t *testing.T) {
 	commit, err := runner.Run(t.Context(), "git", "-C", root, "rev-parse", "HEAD")
 	if err != nil || strings.TrimSpace(string(commit)) != os.Getenv(envCampaignCommit) {
 		t.Fatal("campaign source differs from approved commit")
+	}
+	if err := checkQualificationWorkspace(root, project.Dir, dir, strings.TrimSpace(string(commit)), "campaign", specs); err != nil {
+		t.Fatal(err)
 	}
 	if err := checkLiveSourceClean(t.Context(), runner, root); err != nil {
 		t.Fatal(err)

@@ -46,6 +46,11 @@ as a read-only review.
 
 ## Live work and decisions
 
+Use the private workspace procedure in test/qualification/runbook.md#find-a-qualification-project
+for each campaign or isolated row. Share the local workspace path with the maintainer at setup
+and on exit, including failures. Keep runner output in logs/runner.log, and use the real project
+directory in the frozen checkout for preflight. Preserve earlier attempts.
+
 Only proceed with explicit approval for the frozen candidate and bounded AWS scope described in the
 runbook. Resolve missing limits before any AWS call. Follow the credential locator procedure without
 exposing values. Use the tracked candidate manifest explicitly. Keep the lifecycle regression in
