@@ -175,12 +175,8 @@ func scaleBinding(project liveAWSProject, dir string, p plan.Project, s state.Pr
 	if n < 1 || n > 2 || n != svc.Scaling.MaxInstances || (svc.OnDeploy != "" && svc.OnDeploy != common.ActionUpdate) {
 		return "", fmt.Errorf("unexpected scaling intent")
 	}
-	if s.ActiveDeployment != nil {
-		for _, op := range s.ActiveDeployment.Scope {
-			if op.Kind != common.ComponentKindService || op.ID != svc.ID {
-				return "", fmt.Errorf("unrelated deployment during overlap")
-			}
-		}
+	if err := validateServingDeployment(s.ActiveDeployment, map[common.ComponentKind]string{common.ComponentKindService: svc.ID}, "apply"); err != nil {
+		return "", fmt.Errorf("overlap: %w", err)
 	}
 	svc.Scaling.MinInstances, svc.Scaling.MaxInstances = 1, 1
 	svc.OnDeploy = ""

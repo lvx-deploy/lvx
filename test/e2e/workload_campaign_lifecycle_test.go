@@ -26,6 +26,7 @@ import (
 	"time"
 
 	"lvx-deploy/internal/defaults"
+	"lvx-deploy/internal/planner"
 	"lvx-deploy/internal/repository"
 	"lvx-deploy/internal/types"
 	"lvx-deploy/internal/types/common"
@@ -296,6 +297,37 @@ func (c *sharedWorkloadProject) checkChange(cp *campaignPause, p plan.Project, s
 	return validateRemovalScope(x, p, s)
 }
 
+// deploymentScope adds a project-wide auth reconciliation to changes
+// involving services, endpoints or keys. Accept that exact companion only
+// alongside a matching operation on this row, never as independent work.
+func validateServingDeployment(d *state.ActiveDeployment, owners map[common.ComponentKind]string, action string) error {
+	if d == nil {
+		return nil
+	}
+	seen := make(map[common.ComponentKind]bool)
+	serving := false
+	for _, op := range d.Scope {
+		if seen[op.Kind] {
+			return fmt.Errorf("duplicate component in serving deployment")
+		}
+		seen[op.Kind] = true
+		if op.Kind == common.ComponentKindAuthManifest && op.ID == planner.AuthManifestsComponentID && op.Action == "apply" {
+			continue
+		}
+		if op.ID == "" || owners[op.Kind] != op.ID || op.Action != action {
+			return fmt.Errorf("unrelated operation in serving deployment")
+		}
+		switch op.Kind {
+		case common.ComponentKindService, common.ComponentKindEndpoint, common.ComponentKindKey:
+			serving = true
+		}
+	}
+	if len(d.Scope) == 0 || (seen[common.ComponentKindAuthManifest] && !serving) {
+		return fmt.Errorf("missing serving operation in deployment")
+	}
+	return nil
+}
+
 func validateRemovalScope(x *campaignChange, p plan.Project, s state.Project) error {
 	v := x.Service
 	if len(p.Services) > 1 || len(p.Endpoints) > 1 || len(p.Keys) > 1 || len(s.Services) > 1 || len(s.Endpoints) > 1 || len(s.Keys) > 1 {
@@ -340,15 +372,13 @@ func validateRemovalScope(x *campaignChange, p plan.Project, s state.Project) er
 			return fmt.Errorf("image intent changed")
 		}
 	}
-	if s.ActiveDeployment != nil {
-		for _, op := range s.ActiveDeployment.Scope {
-			owners := map[common.ComponentKind]string{common.ComponentKindImage: x.Image.ImageID, common.ComponentKindService: v.ServiceID, common.ComponentKindKey: v.KeyID, common.ComponentKindEndpoint: v.EndpointID}
-			if op.ID == "" || owners[op.Kind] != op.ID || !strings.EqualFold(op.Action, "delete") {
-				return fmt.Errorf("unrelated operation during reset")
-			}
-		}
+	owners := map[common.ComponentKind]string{
+		common.ComponentKindImage:    x.Image.ImageID,
+		common.ComponentKindService:  v.ServiceID,
+		common.ComponentKindKey:      v.KeyID,
+		common.ComponentKindEndpoint: v.EndpointID,
 	}
-	return nil
+	return validateServingDeployment(s.ActiveDeployment, owners, "delete")
 }
 
 // A retained shell after cascade is only valid for final read-only checks.

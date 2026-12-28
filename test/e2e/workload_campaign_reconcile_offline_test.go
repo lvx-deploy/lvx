@@ -26,6 +26,7 @@ import (
 	"time"
 
 	"lvx-deploy/internal/defaults"
+	"lvx-deploy/internal/planner"
 	"lvx-deploy/internal/repository"
 	"lvx-deploy/internal/types/common"
 	"lvx-deploy/internal/types/plan"
@@ -331,6 +332,57 @@ func TestCampaignChangeLifecycle(t *testing.T) {
 				t.Fatal("incorrect cleanup disposition")
 			}
 		})
+	}
+}
+
+func TestCampaignServingDeploymentScope(t *testing.T) {
+	p, s := concurrentServicesFixture()
+	p.Services = p.Services[:1]
+	id := p.Services[0].ID
+	p.Services[0].OnDeploy = common.ActionUpdate
+	p.Services[0].Scaling.MinInstances, p.Services[0].Scaling.MaxInstances = 2, 2
+	s.Services = []state.Service{{Component: state.ComponentIDName(id, p.Services[0].Name), Status: state.ServiceStatusDeploying, AWS: &state.ServiceAWS{}}}
+	svc := state.DeploymentOperation{Kind: common.ComponentKindService, ID: id, Action: "apply"}
+	auth := state.DeploymentOperation{Kind: common.ComponentKindAuthManifest, ID: planner.AuthManifestsComponentID, Action: "apply"}
+	bind := func(ops ...state.DeploymentOperation) (string, error) {
+		s.ActiveDeployment = &state.ActiveDeployment{Scope: ops}
+		return scaleBinding(liveAWSProject{}, "workspace", p, s, &campaignActive{Scale: &overlapProgress{Phase: fleetSecond}})
+	}
+	before, err := bind(svc)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, scope := range [][]state.DeploymentOperation{{svc, auth}, {auth, svc}} {
+		if after, err := bind(scope...); err != nil || before != after {
+			t.Fatalf("expected companion changed checkpoint: %v", err)
+		}
+	}
+	other, wrongName, wrongAction, wrongKind, del := svc, auth, auth, auth, svc
+	other.ID = "srv-other123"
+	wrongName.ID = "unexpected"
+	wrongAction.Action = "delete"
+	wrongKind.Kind = common.ComponentKindEndpoint
+	del.Action = "delete"
+	for _, scope := range [][]state.DeploymentOperation{nil, {auth}, {other, auth}, {svc, other}, {svc, wrongName}, {svc, wrongAction}, {svc, wrongKind}, {svc, auth, auth}, {del, auth}} {
+		if _, err := bind(scope...); err == nil {
+			t.Fatalf("accepted unrelated scaling scope %+v", scope)
+		}
+	}
+	x := &campaignChange{Service: concurrentServiceIdentity{ServiceID: id}, Image: concurrentImageIdentity{ImageID: "img-test1234"}}
+	reset := func(ops ...state.DeploymentOperation) error {
+		return validateRemovalScope(x, plan.Project{}, state.Project{ActiveDeployment: &state.ActiveDeployment{Scope: ops}})
+	}
+	image := state.DeploymentOperation{Kind: common.ComponentKindImage, ID: x.Image.ImageID, Action: "delete"}
+	if err := reset(del, image, auth); err != nil {
+		t.Fatal(err)
+	}
+	if err := reset(image); err != nil {
+		t.Fatal(err)
+	}
+	for _, scope := range [][]state.DeploymentOperation{{image, auth}, {auth}, {svc, auth}, {del, wrongName}, {del, wrongAction}} {
+		if reset(scope...) == nil {
+			t.Fatalf("accepted unrelated reset scope %+v", scope)
+		}
 	}
 }
 
