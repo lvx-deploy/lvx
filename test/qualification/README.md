@@ -8,7 +8,10 @@ contract.
 For qualification results, choose the summary that matches your question.
 
 - [vLLM 0.36.0 review](results/vllm-0.36.0.md) covers the offline comparison, the passing AWS T4
-  regression and the [G5/G6 pilot blocked at audit](results/vllm-0.36.0.md#aws-g5-and-g6-pilot).
+  regression, the [G5/G6 audit failure](results/vllm-0.36.0.md#aws-g5-and-g6-pilot) and the
+  [retry blocked by EC2 capacity](results/vllm-0.36.0.md#g5-and-g6-capacity-retry). The
+  [Ohio pilot](results/vllm-0.36.0.md#ohio-g5-and-g6-pilot) passed G5 and reached the deadline
+  during G6 measurement.
 - [vLLM 0.34.0 results](results/vllm-0.34.0.md) cover tested workloads, configurations, and
   measurements.
 - [Feature coverage](results/feature-coverage.md) covers operational checks, known limitations, and
@@ -20,9 +23,12 @@ tested. Those results don't establish that the first public commit passed the sa
 
 To plan or run live checks, use the [qualification policy](policy.md) and [runbook](runbook.md).
 
-For the live plan, state, test progress and logs, [find the private project workspace](runbook.md#find-a-qualification-project).
+For the live plan, state, test progress and logs,
+[find the private project workspace](runbook.md#find-a-qualification-project).
 
-If a shared campaign paused, [resume or clean up its retained project](runbook.md#pause-or-resume-a-shared-campaign).
+If a run stops, [diagnose the failure](runbook.md#diagnose-a-qualification-failure) and check
+cleanup. For a paused campaign,
+[review the options for its retained project](runbook.md#pause-or-resume-a-shared-campaign).
 
 After each run, update the runtime version summary or the shared feature summary. Use the
 [template](result-template.md) and follow the [retention policy](policy.md#results-and-retention).

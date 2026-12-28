@@ -1,9 +1,10 @@
 # vLLM 0.36.0 qualification
 
-**December 27, 2026 · Full qualification recommended.** Promotion decision **PENDING**.
-AWS qualification **BLOCKED**. The [T4 regression](#aws-t4-regression) passed. The
-[G5/G6 pilot](#aws-g5-and-g6-pilot) built both images but stopped at the project audit.
-Seven configurations still need service testing.
+**December 27, 2026 · Full qualification recommended.** Promotion decision **PENDING**. AWS
+qualification **BLOCKED**. The [T4 regression](#aws-t4-regression) passed. The
+[first G5/G6 pilot](#aws-g5-and-g6-pilot) built both images but stopped at the project audit.
+[EC2 capacity blocked the retry](#g5-and-g6-capacity-retry). In [Ohio](#ohio-g5-and-g6-pilot), G5
+passed. G6 reached the work deadline during measurement. Six configurations remain incomplete.
 
 The recommended default remains `vllm@v0.34.0`. Two stable releases have shipped since that default.
 [The 0.36.0 review](https://github.com/lvx-deploy/lvx/issues/8) includes changes from
@@ -49,9 +50,9 @@ The initial recommendation was **Investigate** because six rows failed. Candidat
 `1cb0381c090c28be5c09cc924ea27277b78fbd49` added the exact rules and tracked the
 [unchanged draft](../../e2e/testdata/qualification/campaigns/vllm-0.36.0.json). On that clean
 revision, build, vet and the full offline suite passed. All eight rows passed on each runtime,
-including the generated container arguments and pinned image reference. Tests also checked that
-the CLI warns on 0.36.0, unknown versions stay blocked for these architectures, and a simulated
-stream can return reasoning and answer text in separate chunks.
+including the generated container arguments and pinned image reference. Tests also checked that the
+CLI warns on 0.36.0, unknown versions stay blocked for these architectures, and a simulated stream
+can return reasoning and answer text in separate chunks.
 
 Development builds from that revision, using Go 1.27.5, had the following SHA-256 hashes.
 
@@ -63,19 +64,21 @@ Neither offline binary was deployed. The live run used the separate build below.
 ## AWS T4 regression
 
 **December 27, 2026 · PASS.** All 15 steps passed on the first run in `us-east-1`. Candidate
-`da253c50c398748b0b1849ff955523cc98ec03fc` adds only the offline findings to `1cb0381`. The
-clean build, vet, offline suite and strict AWS preflight passed. The harness verified the
+`da253c50c398748b0b1849ff955523cc98ec03fc` adds only the offline findings to `1cb0381`. The clean
+build, vet, offline suite and strict AWS preflight passed. The harness verified the
 [tracked campaign](../../e2e/testdata/qualification/campaigns/vllm-0.36.0.json) against the same
 manifest and runtime digests recorded above.
 
 - CLI SHA-256 was `434fd1e6db43a31bf3a7828edd5d52bc0e916e3358c782d0f7c2f0c676af1eac`.
-- Linux AMD64 `lvx-auth` SHA-256 was `42662ce4a0addbf13e7dc0a61c52965023d506ef95e13e13fb738526bbaef88b`.
-- The `regression` row served [Qwen2.5 0.5B Instruct](https://huggingface.co/Qwen/Qwen2.5-0.5B-Instruct/tree/7ae557604adf67be50417f59c2c2f167def9a775)
-  with FP16 execution and an 8,192-token context. The build, service and replacement each used
-  one `g4dn.xlarge` in sequence. The limit was one GPU and four G/VT vCPUs at a time.
-- One disposable project used synthetic requests and a disposable key over public HTTP. The
-  approved budget was $30 including $10 for cleanup, with four hours for work and two for cleanup.
-  The scenario took 128 minutes including teardown. Actual AWS charges were not measured.
+- Linux AMD64 `lvx-auth` SHA-256 was
+  `42662ce4a0addbf13e7dc0a61c52965023d506ef95e13e13fb738526bbaef88b`.
+- The `regression` row served
+  [Qwen2.5 0.5B Instruct](https://huggingface.co/Qwen/Qwen2.5-0.5B-Instruct/tree/7ae557604adf67be50417f59c2c2f167def9a775)
+  with FP16 execution and an 8,192-token context. The build, service and replacement each used one
+  `g4dn.xlarge` in sequence. The limit was one GPU and four G/VT vCPUs at a time.
+- One disposable project used synthetic requests and a disposable key over public HTTP. The approved
+  budget was $30 including $10 for cleanup, with four hours for work and two for cleanup. The
+  scenario took 128 minutes including teardown. Actual AWS charges were not measured.
 
 Image build and service startup both resumed after detaching. Authenticated chat and streaming,
 context limits, usage and operational log privacy, a no-op deployment, key limits and rotation all
@@ -83,51 +86,142 @@ passed. After scaling to zero, the replacement served requests through the same 
 group. Both starts passed the CUDA checks and reported healthy inference with zero Docker restarts.
 
 The [staging recovery check](feature-coverage.md#december-27-t4-regression) interrupted a CPU worker
-and retried with [Qwen2.5 7B Instruct](https://huggingface.co/Qwen/Qwen2.5-7B-Instruct/tree/a09a35458c702b33eeacc393d103063234e8bc28).
+and retried with
+[Qwen2.5 7B Instruct](https://huggingface.co/Qwen/Qwen2.5-7B-Instruct/tree/a09a35458c702b33eeacc393d103063234e8bc28).
 The initial scope summary omitted this built-in download. The 7B model was never served.
 
 Cascade deletion, both audits and read-only discovery passed. Direct inventory found no remaining
 project resources. Seven residual tag records referred to terminated or absent instances, a deleted
-NAT gateway and an absent snapshot. No manual deletion was needed. This internal regression did
-not exercise multi-instance overlap, performance measurement, reasoning or media rejection.
+NAT gateway and an absent snapshot. No manual deletion was needed. This internal regression did not
+exercise multi-instance overlap, performance measurement, reasoning or media rejection.
 
 ## AWS G5 and G6 pilot
 
-**December 27, 2026 · BLOCKED.** Candidate `c6a79ae72f746020fe444b2afebb6acbee1385f9` used
-the tracked 0.36.0 manifest and runtime digest above. The clean build, vet and offline tests
-passed. The [shared campaign](../runbook.md#shared-compatibility-campaign) used one disposable
-project in `us-east-1` with concurrency two, up to two GPUs and 16 G/VT vCPUs. The $50 budget
-included $10 for cleanup. The runner used a 6h 45m work limit within the approved seven hours
-and reserved two hours for teardown. It ran for 87 minutes after bootstrap. Actual charges
-were not measured.
+**December 27, 2026 · BLOCKED.** Candidate `c6a79ae72f746020fe444b2afebb6acbee1385f9` used the
+tracked 0.36.0 manifest and runtime digest above. The clean build, vet and offline tests passed. The
+[shared campaign](../runbook.md#shared-compatibility-campaign) used one disposable project in
+`us-east-1` with concurrency two, up to two GPUs and 16 G/VT vCPUs. The $50 budget included $10 for
+cleanup. The runner used a 6h 45m work limit within the approved seven hours and reserved two hours
+for teardown. It ran for 87 minutes after bootstrap. Actual charges were not measured.
 
 - CLI SHA-256 was `76a1441942d7a1a1e50e9b1674c75981a7afba94579570c611b89751a1d99f3c`.
-- Linux AMD64 `lvx-auth` SHA-256 was `f5f41e25ac010952d0ea653bde330352d2f54de0917a487c005009796cc9c946`.
-- Both images used [Qwen3.5 9B](https://huggingface.co/Qwen/Qwen3.5-9B/tree/c202236235762e1c871ad0ccb60c8ee5ba337b9a)
-  with 8,192 tokens and 128 sequences. Network setup took 4m 30s. A single `c6in.4xlarge`
-  staged the checkpoint in 4m 39s and terminated.
+- Linux AMD64 `lvx-auth` SHA-256 was
+  `f5f41e25ac010952d0ea653bde330352d2f54de0917a487c005009796cc9c946`.
+- Both images used
+  [Qwen3.5 9B](https://huggingface.co/Qwen/Qwen3.5-9B/tree/c202236235762e1c871ad0ccb60c8ee5ba337b9a)
+  with 8,192 tokens and 128 sequences. Network setup took 4m 30s. A single `c6in.4xlarge` staged the
+  checkpoint in 4m 39s and terminated.
 - The `g5.xlarge` and `g6.2xlarge` build workers ran concurrently. Both reused the staged
-  checkpoint, passed container health checks and produced distinct available AMIs. Both
-  workers terminated. During the build, an SSO renewal failed. The operator signed in again
-  and a fresh SDK session verified access before the audit.
+  checkpoint, passed container health checks and produced distinct available AMIs. Both workers
+  terminated. During the build, an SSO renewal failed. The operator signed in again and a fresh SDK
+  session verified access before the audit.
 
-**Build phase FAIL.** The batch took 75m 16s including verification. The shared project audit
-did not return a clean result. The runner retained a generic error without the audit output,
-so the underlying cause is unknown. Both `general-g5` and `general-g6` service tests were
-`NOT RUN`. No service, endpoint, API key or load generator was created. There are no serving,
-reasoning, privacy, throughput or overlap results for these configurations.
+**Build phase FAIL.** The batch took 75m 16s including verification. The shared project audit did
+not return a clean result. The runner retained a generic error without the audit output, so the
+underlying cause is unknown. Both `general-g5` and `general-g6` service tests were `NOT RUN`. No
+service, endpoint, API key or load generator was created. There are no serving, reasoning, privacy,
+throughput or overlap results for these configurations.
 
 **Teardown check FAIL, resource removal verified.** The pre-delete audit also failed its clean
-check. The cascade completed in the same project. The teardown phase took 2m 15s. Post-delete
-audit and scoped purge preview passed. Forty inventory checks found no remaining live project
-resources. Six residual tags referred to terminated or absent workers, a deleted NAT gateway
-and two absent snapshots. Direct checks also confirmed both AMIs and the observed worker
-volumes were gone. No manual deletion was needed. The private log review found no flagged
-credentials or inference payloads.
+check. The cascade completed in the same project. The teardown phase took 2m 15s. Post-delete audit
+and scoped purge preview passed. Forty inventory checks found no remaining live project resources.
+Six residual tags referred to terminated or absent workers, a deleted NAT gateway and two absent
+snapshots. Direct checks also confirmed both AMIs and the observed worker volumes were gone. No
+manual deletion was needed. The private log review found no flagged credentials or inference
+payloads.
 
 The subsequent offline harness change preserves separate private diagnostics for the shared,
-pre-delete and post-delete audits. It keeps the clean-audit requirement. Reproduce the audit
-with diagnostics under fresh approval before interpreting the failure or testing services.
+pre-delete and post-delete audits. It keeps the clean-audit requirement. Reproduce the audit with
+diagnostics under fresh approval before interpreting the failure or testing services.
+
+### G5 and G6 capacity retry
+
+**December 27, 2026 · BLOCKED.** Candidate `d48a7fb1c3f4468c37ad844e0ee1a3e71bb92204` used the same
+tracked manifest, runtime digest, Qwen3.5-9B revision and serving settings as the first pilot. The
+build, vet, offline suite and initial AWS preflight passed. The changes since the T4 regression
+concerned the test harness, fixtures and documentation. The T4 result remains tied to its original
+revision.
+
+- CLI SHA-256 was `276ea30b308d51b9895b483da83b00edfaefe2b9f49ac9f67e18f1580a5318b2`.
+- Linux AMD64 `lvx-auth` SHA-256 was
+  `f9074c75fd4e03cd4a5be3299ba8d5e6ef9fa6f66b6bfcc8f23f4b271e0677fb`.
+- One disposable project in `us-east-1` allowed two concurrent builds, up to two GPUs, 16 G/VT vCPUs
+  and one CPU staging worker up to 16 Standard vCPUs. The runner limited work to 4h 20m to preserve
+  a two-hour cleanup window within the available role session. The $50 ceiling included a $10
+  cleanup reserve. Actual charges were not measured.
+
+**Build batch FAIL.** Network setup passed in 4m 38s. One `c6in.4xlarge` staged the model in 4m 23s.
+The concurrent batch stopped after 1m 45s. Both project zones listed `g6.2xlarge`, but EC2 returned
+`InsufficientInstanceCapacity` in both public subnets. The `g5.xlarge` worker was still warming up.
+Cleanup cancelled it. Neither image completed, so the post-build audit and both service rows were
+`NOT RUN`. The [pause conditions](../runbook.md#pause-or-resume-a-shared-campaign) were never met.
+This attempt does not explain the first pilot's audit failure.
+
+**Teardown check FAIL, resource removal verified.** The pre-delete audit flagged one ephemeral
+instance. Its ID matched the G5 worker. Teardown took 7m 43s. The cascade, post-delete audit and
+scoped discovery succeeded. All 38 independent inventory checks completed. The three residual tag
+records referred to two terminated workers and a deleted NAT gateway. No manual removal was needed.
+The private log review found no flagged credentials or inference payloads.
+
+### Ohio G5 and G6 pilot
+
+**December 27, 2026 · G5 PASS, G6 BLOCKED.** Candidate `d48a7fb1c3f4468c37ad844e0ee1a3e71bb92204`
+used the same tracked [manifest](../../e2e/testdata/qualification/campaigns/vllm-0.36.0.json), vLLM
+0.36.0 digest, Qwen3.5-9B revision, 8,192-token context and 128 sequences as the Virginia retry. The
+[T4 regression](#aws-t4-regression) covers lifecycle checks on its original revision. Maintainer
+review and runtime promotion remain **PENDING**.
+
+- CLI SHA-256 was `5a8270b07ea9e06464c8caf1f21601231fc9057eb44cc21d6941abd0a5936d2a`.
+- Linux AMD64 `lvx-auth` SHA-256 was
+  `f9074c75fd4e03cd4a5be3299ba8d5e6ef9fa6f66b6bfcc8f23f4b271e0677fb`.
+- One disposable project used all three zones in `us-east-2`. The limits were two parallel builds,
+  two GPUs, 16 G/VT vCPUs, one CPU staging worker up to 16 Standard vCPUs and one `c6i.large`
+  generator at a time. Each service used a temporary public HTTP endpoint, a disposable key and
+  synthetic data.
+- The approved ceiling was $50 including $10 reserved for cleanup. Seven hours of work and two hours
+  of cleanup were approved. The operator set a 3h 50m work window at launch to fit the existing AWS
+  CLI role session. SSO renewed successfully. The fixed work deadline remained in force. Actual
+  charges were not measured.
+
+**Shared setup and builds PASS.** Networking took 4m 29s. One `c6in.4xlarge` staged the checkpoint
+in 4m 22s. Both GPU workers launched in `us-east-2a`, reused the staged weights and built distinct
+AMIs. The concurrent batch took 76m 33s including verification. Both workers terminated. The shared
+audit passed. The earlier audit failure did not recur and its cause remains unknown.
+
+**G5 PASS.** All 12 checks passed on `g5.xlarge` in 102m 29s. Deployment and resume took 36m 05s.
+Authenticated chat and streaming, usage and operational privacy, CUDA startup, BF16 execution,
+context limits, no-op deployment, reasoning and text-only media rejection without fetching passed.
+Two-instance overlap took 46m 18s. The runner restored AZ rebalancing. The 11m 42s reset removed the
+G5 service and image, verified the shared network, storage, runtime cache and remaining G6 image,
+and left the staged model ready.
+
+The regional measurement took 6m 43s. A `c6i.large` in Ohio used Transformers 5.22.0 and the pinned
+model tokenizer. Each cell had five warmups and 30 measured requests. All 150 measured requests
+succeeded and ended before the 256-token output limit. Latency excludes cold startup.
+
+| Input tokens | Concurrency | Output tokens | Output tokens/s | Median latency (ms) | p95 latency (ms) |
+| ------------ | ----------- | ------------- | --------------- | ------------------- | ---------------- |
+| 510          | 1           | 21–71         | 25.8            | 1,909               | 2,580            |
+| 509–510      | 4           | 21–77         | 77.8            | 2,299               | 3,456            |
+| 509–510      | 8           | 25–87         | 125.4           | 2,895               | 4,486            |
+| 4,096–4,097  | 1           | 30–93         | 18.5            | 3,124               | 4,257            |
+| 4,096–4,097  | 4           | 26–110        | 36.8            | 6,233               | 9,035            |
+
+**G6 BLOCKED.** The first nine checks passed on `g6.2xlarge`, including the same startup, inference,
+precision, privacy, context, reasoning and media checks. Deployment and resume took 33m 24s. The
+work deadline interrupted measurement after 3m 14s. No complete measurement is available.
+Two-instance overlap was `NOT RUN`. The row reset failed because the work context had expired. The
+row took 39m 07s. This is a scheduling failure. No SSO failure or runtime incompatibility was
+observed. The post-build audit had passed, so the runner did not pause.
+
+**Final teardown PASS.** The independent cleanup window covered generator termination and the
+project cascade in 15m 09s. Project audit, scoped discovery and all 41 independent inventory checks
+passed. The 11 residual tag records referred to eight terminated or absent instances, two absent
+snapshots and a deleted NAT gateway. Both AMIs were gone. No live project resources remained. The
+private log review found no flagged credentials or inference payloads. No manual removal was needed.
+
+The SSO recovery changes made during this attempt were tested offline only. They were outside the
+frozen candidate. They cannot recover an expired work deadline or deleted images.
 
 ## Remaining qualification
 
@@ -141,9 +235,15 @@ versions and templates against the candidate. Keep the 8,192-token limit and exp
 sequences for both 9B comparisons. The [0.34.0 automatic L4 fix](vllm-0.34.0.md#build-fixes) has no
 evidence for automatic use on 0.36.0.
 
-We recommend [all eight rows](../policy.md#runtime-promotions) because the shared Python and
-CUDA changes affect every family. Resolve the shared audit block, then test the 9B settings on
-G5 and G6 and native FP8 on L40S. Then cover the compact Qwen checkpoint, Ministral, Llama and Gemma for model loading,
-tokenizer and template differences. Confirm gated access before the Llama row. Stop on any
-unresolved failure or cleanup gap. Obtain separate approval for further AWS work and for any
-later promotion.
+We recommend [all eight rows](../policy.md#runtime-promotions) because the shared Python and CUDA
+changes affect every family. Keep the original T4 and G5 passes on their recorded revisions. The
+only change under `internal/` since the T4 run adds G6 to the offline instance stub. The harness
+changes since the Ohio run affect scheduling, recovery and controls. The runtime, model pins,
+production deployment code and required checks are unchanged.
+
+Next, rerun only `general-g6` in a fresh project. Use the approved spending ceiling and cleanup
+reserve. Verify access and plan for SSO renewal independently. Require complete measurement,
+two-instance overlap, reset and teardown. Then test native FP8 on L40S and the compact Qwen
+checkpoint, Ministral, Llama and Gemma for model loading, tokenizer and template differences.
+Confirm gated access before the Llama row. Stop on any unresolved failure or cleanup gap. Obtain
+separate approval for further AWS work and for any later promotion.
