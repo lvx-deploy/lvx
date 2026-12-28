@@ -1,8 +1,9 @@
 # vLLM 0.36.0 qualification
 
 **December 27, 2026 · Full qualification recommended.** Promotion decision **PENDING**.
-AWS qualification **IN PROGRESS**. The [T4 regression](#aws-t4-regression) passed. Seven rows
-remain untested on AWS.
+AWS qualification **BLOCKED**. The [T4 regression](#aws-t4-regression) passed. The
+[G5/G6 pilot](#aws-g5-and-g6-pilot) built both images but stopped at the project audit.
+Seven configurations still need service testing.
 
 The recommended default remains `vllm@v0.34.0`. Two stable releases have shipped since that default.
 [The 0.36.0 review](https://github.com/lvx-deploy/lvx/issues/8) includes changes from
@@ -90,6 +91,44 @@ project resources. Seven residual tag records referred to terminated or absent i
 NAT gateway and an absent snapshot. No manual deletion was needed. This internal regression did
 not exercise multi-instance overlap, performance measurement, reasoning or media rejection.
 
+## AWS G5 and G6 pilot
+
+**December 27, 2026 · BLOCKED.** Candidate `c6a79ae72f746020fe444b2afebb6acbee1385f9` used
+the tracked 0.36.0 manifest and runtime digest above. The clean build, vet and offline tests
+passed. The [shared campaign](../runbook.md#shared-compatibility-campaign) used one disposable
+project in `us-east-1` with concurrency two, up to two GPUs and 16 G/VT vCPUs. The $50 budget
+included $10 for cleanup. The runner used a 6h 45m work limit within the approved seven hours
+and reserved two hours for teardown. It ran for 87 minutes after bootstrap. Actual charges
+were not measured.
+
+- CLI SHA-256 was `76a1441942d7a1a1e50e9b1674c75981a7afba94579570c611b89751a1d99f3c`.
+- Linux AMD64 `lvx-auth` SHA-256 was `f5f41e25ac010952d0ea653bde330352d2f54de0917a487c005009796cc9c946`.
+- Both images used [Qwen3.5 9B](https://huggingface.co/Qwen/Qwen3.5-9B/tree/c202236235762e1c871ad0ccb60c8ee5ba337b9a)
+  with 8,192 tokens and 128 sequences. Network setup took 4m 30s. A single `c6in.4xlarge`
+  staged the checkpoint in 4m 39s and terminated.
+- The `g5.xlarge` and `g6.2xlarge` build workers ran concurrently. Both reused the staged
+  checkpoint, passed container health checks and produced distinct available AMIs. Both
+  workers terminated. During the build, an SSO renewal failed. The operator signed in again
+  and a fresh SDK session verified access before the audit.
+
+**Build phase FAIL.** The batch took 75m 16s including verification. The shared project audit
+did not return a clean result. The runner retained a generic error without the audit output,
+so the underlying cause is unknown. Both `general-g5` and `general-g6` service tests were
+`NOT RUN`. No service, endpoint, API key or load generator was created. There are no serving,
+reasoning, privacy, throughput or overlap results for these configurations.
+
+**Teardown check FAIL, resource removal verified.** The pre-delete audit also failed its clean
+check. The cascade completed in the same project. The teardown phase took 2m 15s. Post-delete
+audit and scoped purge preview passed. Forty inventory checks found no remaining live project
+resources. Six residual tags referred to terminated or absent workers, a deleted NAT gateway
+and two absent snapshots. Direct checks also confirmed both AMIs and the observed worker
+volumes were gone. No manual deletion was needed. The private log review found no flagged
+credentials or inference payloads.
+
+The subsequent offline harness change preserves separate private diagnostics for the shared,
+pre-delete and post-delete audits. It keeps the clean-audit requirement. Reproduce the audit
+with diagnostics under fresh approval before interpreting the failure or testing services.
+
 ## Remaining qualification
 
 [0.35.0](https://github.com/vllm-project/vllm/releases/tag/v0.35.0) changed the Python and CUDA
@@ -103,8 +142,8 @@ sequences for both 9B comparisons. The [0.34.0 automatic L4 fix](vllm-0.34.0.md#
 evidence for automatic use on 0.36.0.
 
 We recommend [all eight rows](../policy.md#runtime-promotions) because the shared Python and
-CUDA changes affect every family. Next, test the 9B settings on G5 and G6 and native FP8 on
-L40S. Then cover the compact Qwen checkpoint, Ministral, Llama and Gemma for model loading,
+CUDA changes affect every family. Resolve the shared audit block, then test the 9B settings on
+G5 and G6 and native FP8 on L40S. Then cover the compact Qwen checkpoint, Ministral, Llama and Gemma for model loading,
 tokenizer and template differences. Confirm gated access before the Llama row. Stop on any
 unresolved failure or cleanup gap. Obtain separate approval for further AWS work and for any
 later promotion.

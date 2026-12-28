@@ -8,7 +8,7 @@ contract.
 For qualification results, choose the summary that matches your question.
 
 - [vLLM 0.36.0 review](results/vllm-0.36.0.md) covers the offline comparison, the passing AWS T4
-  regression and seven remaining configurations.
+  regression and the [G5/G6 pilot blocked at audit](results/vllm-0.36.0.md#aws-g5-and-g6-pilot).
 - [vLLM 0.34.0 results](results/vllm-0.34.0.md) cover tested workloads, configurations, and
   measurements.
 - [Feature coverage](results/feature-coverage.md) covers operational checks, known limitations, and
