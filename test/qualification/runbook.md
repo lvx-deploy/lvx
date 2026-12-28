@@ -274,6 +274,10 @@ duration includes concurrent downloads and the image watch. Count it once for th
 Each service directory contains `results.json` with step timings, including deployment, checks
 and reset. Use the status to distinguish skipped steps from sub-millisecond work.
 
+When an audit fails, inspect the private `shared-audit.txt`, `pre-teardown-audit.txt` or
+`post-teardown-audit.txt` in the active evidence directory. Preserve the first failure even if
+the post-delete inventory is empty. Report only the sanitized cause and disposition.
+
 A completed campaign still requires
 [direct inventory and privacy review](#cleanup-and-disposition). Report unattempted rows as `NOT RUN`. For a restart, select
 only the rows that still need work in a newly approved project. Never adopt an abandoned project.

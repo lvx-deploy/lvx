@@ -100,8 +100,8 @@ func (c *sharedWorkloadProject) verifyBaseline(ctx context.Context) error {
 	if result := c.h.RunLiveContext(ctx, "plan"); result.ExitCode != 0 || !strings.Contains(result.Output, "Result: NO CHANGES (0 operations)") {
 		return fmt.Errorf("shared project has pending operations")
 	}
-	if result := c.h.RunLiveContext(ctx, "project", "audit"); result.ExitCode != 0 || !strings.Contains(result.Output, "No orphaned resources found") {
-		return fmt.Errorf("shared project audit failed")
+	if err := checkWorkloadAudit("shared", c.h.RunLiveContext(ctx, "project", "audit")); err != nil {
+		return err
 	}
 	// An unchanged local plan does not establish live ALB or NAT readiness.
 	vpc := "Name=vpc-id,Values=" + b.vpc

@@ -40,18 +40,14 @@ func cleanupWorkloadProject(ctx context.Context, h *TestHelper, repo *repository
 	auditCtx, auditCancel := context.WithTimeout(ctx, 2*time.Minute)
 	baseline := h.RunLiveContext(auditCtx, "project", "audit")
 	auditCancel()
-	if baseline.ExitCode != 0 || !strings.Contains(baseline.Output, "No orphaned resources found") {
-		problems = errors.Join(problems, fmt.Errorf("pre-teardown audit was not clean"))
-	}
+	problems = errors.Join(problems, checkWorkloadAudit("pre-teardown", baseline))
 	if err := modelDiversityCleanupAction(h, repo)(ctx, target); err != nil {
 		return errors.Join(problems, fmt.Errorf("cascade teardown did not complete"))
 	}
 	postAuditCtx, postAuditCancel := context.WithTimeout(ctx, 2*time.Minute)
 	audit := h.RunLiveContext(postAuditCtx, "project", "audit")
 	postAuditCancel()
-	if audit.ExitCode != 0 || !strings.Contains(audit.Output, "No orphaned resources found") {
-		problems = errors.Join(problems, fmt.Errorf("post-teardown audit was not clean"))
-	}
+	problems = errors.Join(problems, checkWorkloadAudit("post-teardown", audit))
 	if image.AMI != "" && len(image.SnapshotIDs) > 0 && service.ASGName != "" && service.TargetGroupARN != "" {
 		if err := waitForModelDiversityCloudAbsence(ctx, runner, scope, image, service); err != nil {
 			problems = errors.Join(problems, fmt.Errorf("direct resource absence was not established"))

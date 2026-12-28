@@ -133,26 +133,45 @@ func captureWorkloadEvidence(ctx context.Context, runner liveProcessRunner, scop
 	return nil
 }
 
-// writeWorkloadCommandDiagnostic captures image-build and teardown failures,
-// which contain no inference requests. Never emit this private output in errors.
-func writeWorkloadCommandDiagnostic(name, output string) {
-	if name != "image-detach-output.txt" && name != "cleanup-deploy-output.txt" {
-		return
+// Preserve the audit before teardown changes the inventory. The private
+// diagnostic may name cloud resources. Never include that output in test errors.
+func checkWorkloadAudit(phase string, result *CmdResult) error {
+	if result.ExitCode == 0 && result.Err == nil && strings.Contains(result.Output, "No orphaned resources found") {
+		return nil
+	}
+	reason := "missing clean result"
+	if result.ExitCode != 0 || result.Err != nil {
+		reason = "command failed"
+	} else if strings.Contains(result.Output, "orphaned resources found") || strings.Contains(result.Output, "orphaned resource found") {
+		reason = "orphan findings"
+	}
+	err := fmt.Errorf("%s audit: %s (exit %d)", phase, reason, result.ExitCode)
+	if !writeWorkloadCommandDiagnostic(phase+"-audit.txt", fmt.Sprintf("exit=%d\n%s", result.ExitCode, result.Output)) {
+		return fmt.Errorf("%w, private diagnostic unavailable", err)
+	}
+	return err
+}
+
+func writeWorkloadCommandDiagnostic(name, output string) bool {
+	switch name {
+	case "image-detach-output.txt", "cleanup-deploy-output.txt", "shared-audit.txt", "pre-teardown-audit.txt", "post-teardown-audit.txt":
+	default:
+		return false
 	}
 	dir := os.Getenv(EnvE2EAWSWorkloadEvidence)
 	if !filepath.IsAbs(dir) {
-		return
+		return false
 	}
 	info, err := os.Lstat(dir)
 	if err != nil || !info.IsDir() || info.Mode().Perm()&0077 != 0 {
-		return
+		return false
 	}
 	stat, ok := info.Sys().(*syscall.Stat_t)
 	if !ok || int(stat.Uid) != os.Getuid() {
-		return
+		return false
 	}
 	output = redactLiveAPIKeys(output)
-	for _, name := range []string{"DOCKER_HUB_TOKEN", "HUGGING_FACE_TOKEN"} {
+	for _, name := range []string{"DOCKER_HUB_TOKEN", "HUGGING_FACE_TOKEN", EnvE2EAWSExpectedAccountID} {
 		if token := os.Getenv(name); token != "" {
 			output = strings.ReplaceAll(output, token, "[redacted]")
 		}
@@ -160,5 +179,10 @@ func writeWorkloadCommandDiagnostic(name, output string) {
 	if len(output) > 256*1024 {
 		output = output[len(output)-256*1024:]
 	}
-	_ = os.WriteFile(filepath.Join(dir, name), []byte(output), 0600)
+	file, err := os.OpenFile(filepath.Join(dir, name), os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0600)
+	if err != nil {
+		return false
+	}
+	_, err = file.WriteString(output)
+	return file.Close() == nil && err == nil
 }

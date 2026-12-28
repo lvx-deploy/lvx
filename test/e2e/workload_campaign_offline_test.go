@@ -555,3 +555,45 @@ func TestCampaignMixedPreflight(t *testing.T) {
 		t.Fatalf("expected both approved types: %v", err)
 	}
 }
+
+func TestWorkloadAuditPrivateDiagnostics(t *testing.T) {
+	dir := t.TempDir()
+	if err := os.Chmod(dir, 0700); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv(EnvE2EAWSWorkloadEvidence, dir)
+	t.Setenv("DOCKER_HUB_TOKEN", "fixture-secret")
+	t.Setenv(EnvE2EAWSExpectedAccountID, "123456789012")
+	if err := checkWorkloadAudit("shared", &CmdResult{Output: "No orphaned resources found (42 managed resources scanned)"}); err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		phase, reason string
+		code          int
+	}{
+		{"shared", "orphan findings", 0}, {"pre-teardown", "command failed", 1}, {"post-teardown", "missing clean result", 0},
+	} {
+		output := "private-id fixture-secret 123456789012 lvx_abcdefghijklmnopqrstuv"
+		if tc.phase == "shared" {
+			output += " 1 orphaned resource found"
+		}
+		err := checkWorkloadAudit(tc.phase, &CmdResult{ExitCode: tc.code, Output: output})
+		if err == nil || !strings.Contains(err.Error(), tc.reason) || strings.Contains(err.Error(), "private-id") {
+			t.Fatalf("unsafe or missing audit disposition: %v", err)
+		}
+		path := filepath.Join(dir, tc.phase+"-audit.txt")
+		data, readErr := os.ReadFile(path)
+		info, statErr := os.Stat(path)
+		if readErr != nil || statErr != nil || info.Mode().Perm() != 0600 || !strings.Contains(string(data), "private-id") {
+			t.Fatal("missing private audit diagnostic")
+		}
+		for _, v := range []string{"fixture-secret", "123456789012", "lvx_"} {
+			if strings.Contains(string(data), v) {
+				t.Fatal("unredacted diagnostic")
+			}
+		}
+		if writeWorkloadCommandDiagnostic(tc.phase+"-audit.txt", "replacement") {
+			t.Fatal("overwrote original evidence")
+		}
+	}
+}
