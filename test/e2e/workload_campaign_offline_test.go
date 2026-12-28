@@ -48,7 +48,7 @@ func campaignEnv(t *testing.T) map[string]string {
 		envBuildConcurrency: "2", envCampaignCommit: strings.Repeat("a", 40), envCampaignHash: hash, envCampaignRows: "general-g5,general-g6",
 		EnvE2EAWSWorkloadManifest: file, EnvE2EAWSMaxGPUInstances: "2", EnvE2EAWSMaxGVTvCPUs: "16",
 		EnvE2EAWSWorkloadCeiling: "50", EnvE2EAWSWorkloadHourly: "300", EnvE2EAWSWorkloadFixed: "600", EnvE2EAWSWorkloadReserve: "1000",
-		EnvE2EAWSWorkloadStarted: now.Add(-time.Minute).Format(time.RFC3339), EnvE2EAWSWorkloadDeadline: now.Add(7 * time.Hour).Format(time.RFC3339), EnvE2EAWSWorkloadCleanupMinutes: "90",
+		EnvE2EAWSWorkloadApprovedMinutes: "421", EnvE2EAWSWorkloadStarted: now.Add(-time.Minute).Format(time.RFC3339), EnvE2EAWSWorkloadDeadline: now.Add(7 * time.Hour).Format(time.RFC3339), EnvE2EAWSWorkloadCleanupMinutes: "90",
 	}
 }
 
@@ -435,6 +435,23 @@ func TestSharedCampaignG5G6Planning(t *testing.T) {
 		}
 		if active.Images[0].OnDeploy != "" {
 			t.Fatal("resume planned a new image")
+		}
+		// The first service reset removed only G5. A resumed campaign must
+		// still validate G6 against its own row, without rebuilding either.
+		remaining, observed := active, st
+		remaining.Images = active.Images[1:]
+		observed.Images = st.Images[1:]
+		suffix := sharedWorkloadProject{models: map[string]string{}, ready: map[string]campaignImage{}}
+		suffix.project.ProjectID = active.ID
+		cp := campaignPause{Built: 1, Served: 1, NAT: "nat", Reason: pauseResetSSO}
+		if err := suffix.restoreImages(remaining, observed, specs, cp); err != nil {
+			t.Fatal(err)
+		}
+		if len(suffix.ready) != 1 || suffix.ready[remaining.Images[0].ID].row != specs[1].Row.ID || len(suffix.models) != 1 {
+			t.Fatal("did not restore only the unserved G6 image")
+		}
+		if suffix.restoreImages(remaining, observed, specs, campaignPause{Built: 1}) == nil {
+			t.Fatal("restored a different row")
 		}
 		active.Images[0].Resolved.Runtime.Digest = "different"
 		if rebuilt.restoreImages(active, st, specs, campaignPause{Built: 2, NAT: "nat"}) == nil {

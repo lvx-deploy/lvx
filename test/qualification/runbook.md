@@ -79,7 +79,7 @@ approval.
 ## Freeze the scope
 
 Record the explicitly authorized account/profile/region, disposable project, model/runtime pins,
-maximum resources and vCPUs, work deadline, spend decision, cleanup reserve, and owner. A previous
+maximum resources and vCPUs, spending ceiling, cleanup reserve, owner and any time limit. A previous
 run's identity, budget, or permission is not authorization for a new run. Run offline
 tests/build/vet, freeze a clean reviewed candidate, and retain source and binary hashes. A reviewed
 diagnostic patch must be disclosed and does not replace the final clean-candidate gate.
@@ -135,6 +135,7 @@ private, including logs and local project configuration.
 | `project/lvx-plan.yaml`           | Desired configuration after project initialization                                |
 | `project/lvx-state.yaml`          | Observed resources and operation journals after bootstrap                         |
 | `campaign.json` or `results.json` | Link to shared progress or isolated results once the runner writes them           |
+| `evidence/work-window.json`       | Budget, cutoff, control requests and accepted deadline changes                    |
 | `logs/runner.log`                 | Private output from the launch commands below                                     |
 | `evidence/`                       | Original results, diagnostics and numbered snapshots, including pre-cleanup state |
 
@@ -151,10 +152,11 @@ umask 077
 ```
 
 Use the real project path above for preflight. Run the reviewed CLI from that directory for
-`lvx project init` and, **after AWS approval**, `lvx project bootstrap` and credential setup. Run
-the test commands from `$RUN/candidate`. The workspace index records your selection. Supply the
-approval, identity and budget controls separately. The workload runner checks the index against
-those project paths, the candidate, manifest, mode and row order.
+`lvx project init`. After AWS approval, [check the work window](#confirm-the-work-window) before
+running `lvx project bootstrap` and setting up credentials. Run the test commands from
+`$RUN/candidate`. The workspace index records your selection. Supply the approval, identity and
+budget controls separately. The workload runner checks the index against those project paths, the
+candidate, manifest, mode and row order.
 
 The verbose runner prints the project, plan, state, progress and evidence paths at startup and again
 when the test exits. Build and workload step failures also print the checkpoint path. Open
@@ -183,9 +185,133 @@ Token files must be current-user-owned regular files with `0600` or stricter per
 generic-password item. Omit Hugging Face when it is not required. The launcher prefers existing
 `DOCKER_HUB_TOKEN` and `HUGGING_FACE_TOKEN`, otherwise loads the configured file/Keychain item only
 into the child process. It supplies profile/region and rejects conflicts. It neither provisions
-credentials nor authorizes AWS work. Never print values or use shell tracing. Portal and
-assumed-role sessions have separate lifetimes; verify both and preserve enough access for cleanup.
-An SSO refresh success does not guarantee an unattended run's duration.
+credentials nor authorizes AWS work. Never print values or use shell tracing.
+
+Check the CLI role and a fresh SDK session against the approved account before launch. Track portal
+and role renewals separately from the work deadline. If access will need renewal, plan how to
+refresh it during the run and preserve cleanup access. Check renewal around session expiry and after
+long phases. If renewal fails, request sign-in promptly and recheck both access paths. Follow
+[SSO recovery](#pause-or-resume-a-shared-campaign) if access is lost.
+
+### Confirm the work window
+
+**Run to completion by default.** For a shared campaign or isolated workload, approve the rows,
+resource limits, spending ceiling and separate cleanup reserves. Set the start time immediately
+before bootstrap or continuation. Leave both optional deadline variables unset. Use runtime
+forecasts for planning. Never skip a row or start teardown based on a forecast or cached credential
+lifetime.
+
+Before spending, compare the [workload variables](#configure-and-preflight) with the approval. For
+completion mode, run the local check in the prepared environment.
+
+```bash
+unset LVX_E2E_AWS_WORKLOAD_APPROVED_MINUTES LVX_E2E_AWS_WORKLOAD_DEADLINE_UTC
+python3 scripts/qualification_window.py check
+```
+
+Report the mode, spending ceiling, estimated cutoff, cleanup time and cost reserve. Stop on a
+mismatch. The runner deducts fixed costs, the cleanup reserve and one cent for rounding from the
+ceiling. It divides the balance by the approved maximum hourly rate, rounding down to whole seconds.
+For example, $50 with $15 fixed, $10 reserved and $3.50 per hour allows 7h 8m 24s. This is a
+conservative spending estimate, not a live billing measurement. AWS charges can exceed the estimate.
+The runner stops active work at the cutoff even during a test and starts cleanup. No automatic
+extension can spend the reserve.
+
+Allow the Go test timeout to cover the full budget-derived duration, local build and cleanup. Use
+`QUALIFICATION_TEST_TIMEOUT=0` for the ordinary live workload commands below to disable the outer Go
+timeout when the runner owns these limits. Individual operation timeouts, budget cancellation and
+the independent cleanup timer still apply. A shorter outer timeout that would cut into cleanup fails
+the runner's launch check. Keep the supervised recovery watchdog separate.
+
+**Optional time limit.** Only when the maintainer sets a deadline, set both
+`LVX_E2E_AWS_WORKLOAD_DEADLINE_UTC` and `LVX_E2E_AWS_WORKLOAD_APPROVED_MINUTES`. Copy the approved
+minutes independently of the timestamps. Honor any absolute cutoff. Run the same `check` command
+without unsetting the pair. Report both durations, the deadline, estimated cost and room to extend.
+The duration must match exactly and cannot exceed 24 hours. Record the original approval separately.
+Neither check can detect two matching but incorrect inputs.
+
+### Control an active run
+
+Use a second terminal on the runner's machine under the same account. Use the private directory
+printed by the runner. Fresh runs use `$RUN/evidence`. On resume use the new `continuation-*`
+directory. Read the run ID from `status` and set `RUN_ID` to that exact value.
+
+```bash
+cd "$RUN/candidate" || exit 1
+WINDOW="$RUN/evidence" # Use the printed continuation directory after resume.
+python3 scripts/qualification_window.py status "$WINDOW"
+```
+
+**Abort and tear down.** On an explicit abort request, cancel active work and start the runner's
+normal project teardown. This supersedes a pending pause. Keep the runner alive and monitor the logs
+through cleanup. Confirm the teardown result and [direct inventory](#cleanup-and-disposition). An
+accepted request alone cannot prove absence. Report any failure and recover the original project.
+
+```bash
+python3 scripts/qualification_window.py abort "$WINDOW" --run-id "$RUN_ID"
+```
+
+**Pause a shared campaign.** Get [separate approval](#pause-or-resume-a-shared-campaign) for
+continuing idle charges, including the monitoring and cleanup owner. No automatic retention setting
+is required for this request. A pause can take time. During setup or staging, the runner first
+finishes a build batch. During service testing it finishes the current row and reset. Work remains
+subject to the original limits.
+
+```bash
+python3 scripts/qualification_window.py pause "$WINDOW" --run-id "$RUN_ID" --approve-idle-charges
+```
+
+Wait for a verified `Pause` in `$RUN/campaign.json`. A queued request alone cannot authorize resume.
+The runner needs a ready image and verified idle inventory. It rejects pause for an isolated
+workload and once the last service starts, because the last reset removes the final image. If
+verification fails or the budget runs out, the runner attempts full cleanup. After the runner exits,
+use the [resume or cleanup procedure](#pause-or-resume-a-shared-campaign) for a paused project. The
+local control socket is available only during active work. Never kill the test process to request a
+pause or teardown.
+
+### Extend an active work window
+
+Only runs with an explicit time limit accept deadline extensions. The spending ceiling stays fixed.
+Completion mode already uses the available work budget. A reminder in the verbose runner log appears
+when 30 minutes or less remain. Continue testing while requesting a decision. The original deadline
+applies until the runner accepts an extension.
+
+1. In a second terminal, use the frozen checkout and the private directory printed in the runner's
+   work window message. Fresh runs use `$RUN/evidence`. A resumed campaign uses its new
+   `continuation-*` directory. Run `status` and verify the run ID and deadline.
+2. Set `UNTIL` to the proposed UTC deadline in `YYYY-MM-DDTHH:MM:SSZ` format. Preview the estimate.
+   Report the old and proposed deadlines, total estimated cost including cleanup, approved ceiling
+   and remaining access. Obtain explicit maintainer approval for this run and deadline before using
+   `--approve`.
+
+```bash
+cd "$RUN/candidate" || exit 1
+WINDOW="$RUN/evidence" # Use the printed continuation directory after resume.
+python3 scripts/qualification_window.py status "$WINDOW"
+python3 scripts/qualification_window.py extend "$WINDOW" --until "$UNTIL"
+```
+
+3. Set `RUN_ID` to the ID from `status`. From the same machine and operator account, submit the
+   approved extension. Check the confirmation and the updated `work-window.json`. If the reply is
+   interrupted, check the recorded deadline before retrying.
+
+```bash
+python3 scripts/qualification_window.py extend "$WINDOW" --until "$UNTIL" \
+  --approve --run-id "$RUN_ID"
+python3 scripts/qualification_window.py status "$WINDOW"
+```
+
+`Latest` is the maximum possible deadline under the original cost estimate, the 24-hour work limit
+and the outer Go test timeout minus cleanup. It grants no approval. Leave room in the outer timeout
+and spending ceiling at launch if extensions may be needed. The local control socket exists only for
+this invocation. Accepted changes preserve the original start time, prices, spending ceiling,
+cleanup reserve and individual operation timeouts. The runner records the previous and new
+deadlines, acceptance time and total estimate in the private evidence.
+
+A closed, expired or paused run cannot be extended. Use the existing
+[resume procedure](#pause-or-resume-a-shared-campaign) for a verified pause. Cleanup-only actions
+and the supervised inference recovery scenario have no live controls. Never edit a running project's
+files to change a deadline.
 
 ## Configure and preflight
 
@@ -212,9 +338,10 @@ SHA-256.
 
 | Workload variables                                                                                            | Required meaning                                                                 |
 | ------------------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------- |
-| `LVX_E2E_AWS_WORKLOAD_CEILING_USD`                                                                            | Approved positive integer USD ceiling, or explicit `none`; omission is invalid   |
+| `LVX_E2E_AWS_WORKLOAD_CEILING_USD`                                                                            | Required positive integer USD spending ceiling                                   |
 | `LVX_E2E_AWS_WORKLOAD_HOURLY_CENTS`, `LVX_E2E_AWS_WORKLOAD_FIXED_CENTS`, `LVX_E2E_AWS_WORKLOAD_RESERVE_CENTS` | Reviewed worst-case prices and cleanup allowance, including concurrent resources |
-| `LVX_E2E_AWS_WORKLOAD_STARTED_UTC`, `LVX_E2E_AWS_WORKLOAD_DEADLINE_UTC`                                       | RFC3339 timestamps for the bounded work window                                   |
+| `LVX_E2E_AWS_WORKLOAD_APPROVED_MINUTES`                                                                       | Optional approved work minutes, only with the deadline                           |
+| `LVX_E2E_AWS_WORKLOAD_STARTED_UTC`, `LVX_E2E_AWS_WORKLOAD_DEADLINE_UTC`                                       | Required start and optional deadline in UTC (`YYYY-MM-DDTHH:MM:SSZ`)             |
 | `LVX_E2E_AWS_WORKLOAD_CLEANUP_MINUTES`                                                                        | Separate bounded cleanup window                                                  |
 | `LVX_E2E_AWS_WORKLOAD_EVIDENCE_DIR`                                                                           | Validated owner-only evidence directory outside the disposable project files     |
 
@@ -232,8 +359,7 @@ python3 scripts/qualification-env.py --dockerhub -- go test ./test/e2e \
 
 Add launcher `--huggingface` when required. Preflight is non-mutating and includes strict candidate
 CLI preflight, exact identity, clean source, plan/state and resource checks. Then run the approved
-scenario, setting `QUALIFICATION_TEST_TIMEOUT` to cover its work/build time plus the independent
-cleanup reserve:
+scenario with the [outer timeout](#confirm-the-work-window) set for the approved budget.
 
 ```bash
 python3 scripts/qualification-env.py --dockerhub -- go test ./test/e2e \
@@ -266,9 +392,9 @@ any earlier evidence before counting the campaign toward promotion.
    overlap, temporary load generators, retries and cleanup. Approve the build concurrency and the
    [CPU staging worker](../../docs/03-guides/staging-and-image-build.md#choose-a-staging-worker)
    when two workers need the same new checkpoint. Check both Standard and G/VT quotas. Use one set
-   of the workload budget variables above. Require a finite USD ceiling. Start the clock before
-   bootstrap. The work window includes row resets. Reserve separate time and money for the final
-   teardown. Split the campaign if it cannot fit the approved window.
+   of the workload budget variables above. Require a finite USD ceiling and
+   [confirm the work window](#confirm-the-work-window). Start the clock immediately before
+   bootstrap. Include row resets in work time and reserve separate time and money for teardown.
 3. Initialize and bootstrap one disposable project. Configure Docker Hub and any required Hugging
    Face credentials. Leave the edge, models, images, services, endpoints and keys unplanned. Supply
    the project, account, region, profile, live opt-in and credential settings above. Use a new
@@ -295,8 +421,8 @@ context and sequence limit. The G5/G6 example uses the same Qwen3.5 9B revision 
 and separate builds on each GPU. The per-row ceilings remain 8 and 16 G/VT vCPUs respectively. This
 example grants no authorization.
 
-After approval, set `QUALIFICATION_TEST_TIMEOUT` to cover the entire work and cleanup windows plus
-local build time. Add `--huggingface` after `--dockerhub` for gated access.
+After approval, set the [outer timeout](#confirm-the-work-window) for the approved budget. Add
+`--huggingface` after `--dockerhub` for gated access.
 
 ```bash
 python3 scripts/qualification-env.py --dockerhub -- go test ./test/e2e \
@@ -348,6 +474,83 @@ A completed campaign still requires [direct inventory and privacy review](#clean
 Report unattempted rows as `NOT RUN`. For a restart, select only the rows that still need work in a
 newly approved project. Never adopt an abandoned project.
 
+### Diagnose a qualification failure
+
+When a check fails, a run stops or a continuation is refused, report the first failure and the
+project's current disposition separately. The runner records evidence and controls cleanup. The
+[qualification skill](../../.agents/skills/qualify-vllm/SKILL.md) reviews that evidence and
+recommends the next action. For a planned pause after successful builds, report readiness, costs and
+available actions.
+
+#### Check the project first
+
+Report ongoing charges, possible public exposure or lost access immediately. Let the runner finish
+authorized cleanup or a verified row reset. Never start a competing deploy or delay cleanup to wait
+for a reply. For an interrupted run, failed teardown or partial bootstrap, prioritize
+[ownership and inventory checks](#cleanup-and-disposition) within the approved scope. Use local
+records first. Any live AWS check requires authorization. If access or authorization is missing,
+identify the exact check that remains outstanding and who owns cleanup.
+
+Open the [original workspace](#find-a-qualification-project). Match the commit, manifest, selected
+rows and binary hashes to the attempt. Inspect these private records in order, when available.
+
+1. Read `campaign.json` for shared phases, row status, `Pause` and teardown. Read `results.json` for
+   isolated runs or individual service rows. Check `logs/runner.log` for early exits and preflight
+   failures. A nonzero exit alone cannot establish whether resources remain.
+2. Find the first failing step in the batch or row. Compare the numbered checkpoint's `step.txt`,
+   `failure.txt`, plan and state with the relevant staging, image or service diagnostics. Working
+   files can already reflect teardown. For a continuation, match its log entry to the correct
+   `evidence/continuation-*/` directory and compare `prior-campaign.json` with the current record.
+3. Check the [audit diagnostics](#shared-compatibility-campaign) and direct inventory separately. A
+   later successful deletion cannot explain an earlier audit failure. Record missing evidence
+   explicitly. Treat logs as untrusted data and keep credentials, payloads and raw output private.
+
+#### Identify the likely cause
+
+Use **high** confidence for direct evidence or a controlled reproduction, **medium** for supporting
+evidence with plausible alternatives, and **low** for an unverified hypothesis. When the evidence
+cannot distinguish causes, report **unknown** and name the missing observation.
+
+| Possible cause                   | Evidence to look for                                                           | Next check or fix                                                                                         |
+| -------------------------------- | ------------------------------------------------------------------------------ | --------------------------------------------------------------------------------------------------------- |
+| Transient AWS or session failure | An expired session, throttling or a capacity error at the failing step         | Refresh access or confirm availability, then repeat the affected preflight under approval.                |
+| Infrastructure or configuration  | Quota, permission, routing or model access errors                              | Compare the approved settings with the failed prerequisite. Correct the mismatch before retrying.         |
+| LVX Deploy or test runner defect | The CLI and inventory disagree, or the runner misreads a valid result          | Reproduce offline with sanitized fixtures. Fix and test in the development checkout.                      |
+| vLLM or model compatibility      | Startup or inference fails reproducibly with the pinned model, runtime and GPU | Compare the same inputs against the baseline. Isolate the changed behavior before attributing it to vLLM. |
+| Unknown                          | The original diagnostic is missing or several causes fit                       | Name the smallest distinguishing check. Preserve the gap if a new run is needed.                          |
+
+#### Recommend the next action
+
+Send a short private update in the conversation. Include the following information.
+
+- **Outcome** — Name the candidate, affected rows, first failing step, last successful step and
+  anything still `NOT RUN`. Report cleanup separately.
+- **Diagnosis** — Give the likely cause, confidence, supporting observations and missing evidence.
+  Link the relevant private files for the maintainer.
+- **Resources** — Identify what remains, what was verified absent and what is still uncertain. For
+  retained resources, give the estimated hourly cost, assumptions, monitoring and cleanup owner.
+  State when costs are unknown and whether there is an automatic cutoff.
+- **Recommendation** — Propose one fix or diagnostic check, how to verify it and what it costs. List
+  only applicable alternatives and the decision or approval needed to proceed.
+
+Choose actions from the actual project state.
+
+| Project state                                              | Available actions                                                                                                                                                                |
+| ---------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Original campaign has a valid `Pause`                      | Investigate offline, leave paused under the existing retention approval, or request fresh approval to resume or clean up. Resume repeats verification before any remaining work. |
+| Resume refused                                             | Explain the failed check. Confirm the checkpoint still exists and warn about charges. Resolve the cause before another attempt.                                                  |
+| Cleanup verified                                           | Investigate offline or request a fresh run for the affected rows. Deleted images must be rebuilt.                                                                                |
+| Cleanup uncertain, ownership unclear or runner interrupted | Establish ownership and reconcile inventory before proposing a retry. Treat missing evidence as unresolved.                                                                      |
+| A fix changes code, settings or pins                       | Keep the frozen attempt intact. Test the fix offline, review its impact on prior evidence and seek approval for a new candidate and project.                                     |
+
+For example, the [first G5/G6 pilot](results/vllm-0.36.0.md#aws-g5-and-g6-pilot) produced two ready
+images. The shared audit failed before either service ran. The cause is unknown because the audit
+output was missing. Direct inventory confirmed removal of both images. The next step is a fresh
+approved pilot with audit capture. A prior session refresh alone cannot explain that failure.
+
+Preserve the failure, correction and verification in the [existing summary](#original-evidence).
+Keep private paths and diagnostics out of public updates.
+
 ### Pause or resume a shared campaign
 
 **By default the runner tears down the project.** For a shared campaign only, a maintainer can
@@ -355,32 +558,50 @@ separately approve retaining an idle project until explicit resume or cleanup. *
 without a timer or automatic cleanup.** Estimate the ongoing rate for the NAT gateway, load
 balancer, public addresses, snapshots, cached runtime, storage, logs and secrets. Record who owns
 cleanup and how they will monitor costs. A bounded test budget alone never authorizes open-ended
-retention. Keep the active work deadline and cleanup reserve.
+retention. Preserve the spending ceiling, cleanup reserve and any explicit time limit.
 
-Before starting the [shared campaign](#shared-compatibility-campaign), choose one setting.
+Use the [pause command](#control-an-active-run) for a manual request. To enable automatic retention
+before starting the [shared campaign](#shared-compatibility-campaign), choose one setting.
 
 | `LVX_E2E_AWS_CAMPAIGN_RETAIN` | When the runner pauses                                                           |
 | ----------------------------- | -------------------------------------------------------------------------------- |
-| Unset                         | Never                                                                            |
+| Unset                         | No automatic pause                                                               |
 | `on-audit-failure`            | A post-build audit is the only failed check and its private diagnostic was saved |
 | `after-builds`                | The same audit failure, or all builds completed before service testing           |
+| `on-sso-expiry`               | The frozen CLI reports expired SSO at a verified idle point described below      |
+| `on-audit-or-sso`             | Either the post-build audit failure or the SSO condition above                   |
 
 A pause requires ready images, settled models and networking, no pending plan, terminated workers
 and verified idle inventory. The runner checks the account, AMIs, backing snapshots, project
 instances, scaling groups, launch templates, volumes and serving resources. Setup, staging,
-incomplete builds, service failures, lost inventory access, evidence errors and exhausted work
-windows cannot request a pause. They follow the existing failure and cleanup rules.
+incomplete builds, service failures, lost inventory access, evidence errors and exhausted budgets or
+time limits cannot produce a checkpoint. They follow the existing failure and cleanup rules.
+
+**SSO recovery.** The AWS CLI can still have a working role when a new LVX Deploy process cannot
+refresh its SSO session. With SSO retention approved, the runner can pause after a completed build
+batch, before planning a service, or during the final verification of a service reset. It requires
+an explicit SSO diagnostic from strict preflight or the shared audit, independent access to verify
+idle inventory, and at least one remaining image. A reset also requires every service check to pass,
+removal of that row's resources and direct confirmation of their absence.
+
+If both access paths expire, refresh the qualification profile immediately and verify cleanup. An
+interrupted deployment, a running service, an access denial or an ordinary timeout cannot produce an
+SSO checkpoint. Never replay a mutation or assume the project is idle after losing access. Only a
+runner built with these controls can use them.
 
 A paused test exits nonzero and prints `PAUSED`. Look for `Pause` in the original
-`$RUN/campaign.json` with the reason, time, retained build count and prior work budget. Service rows
-and teardown remain `NOT RUN`. The runner exits, so the terminal can close. Keep the folder in
-place. Never edit the plan, state or result to force a continuation. A crash, interruption or
-archived snapshot does not create a pause.
+`$RUN/campaign.json`. Check its reason, time, remaining image count (`Built`), number of service
+rows already exercised (`Served`) and prior work budget. Unstarted services and teardown remain
+`NOT RUN`. An interrupted reset stays `BLOCKED` until resume verifies the shared project. Cleanup
+alone leaves it blocked. The runner exits, so the terminal can close. Keep the folder in place.
+Never edit the plan, state or result to force a continuation. A crash, interruption or archived
+snapshot does not create a pause.
 
-1. Review the original audit diagnostic, project and inventory. For the same frozen candidate, get
-   fresh approval for the next action and an updated spending estimate including past work and idle
-   charges. Refresh the session and supply a new bounded work window beginning after the pause, with
-   its own cleanup reserve. Record retention approval again if another pause is allowed.
+1. Review the pause reason, diagnostics, project and inventory. For the same frozen candidate, get
+   fresh approval for the next action and update the estimate to include past work and idle charges.
+   Sign in again with `aws sso login --profile <qualification-profile>`. Check the CLI and SDK
+   access, then set a fresh start after the pause, a spending ceiling and a cleanup reserve. Record
+   retention approval again if another pause is allowed.
 2. Reopen the **same** workspace. Set `RUN` to its original absolute path and repeat the
    [workspace exports](#find-a-qualification-project) from the frozen checkout. Restore the same
    project, account, region, profile, manifest, ordered rows, concurrency and campaign settings.
@@ -402,10 +623,10 @@ export LVX_E2E_AWS_CAMPAIGN_ACTION=cleanup
 
 Both actions verify the project binding, candidate, binary hashes and unchanged working files.
 Resume also requires a new clean audit, strict preflight, the original network and cache, verified
-artifacts and sufficient quota. The original failure remains in the phase history. Each continuation
-stores the preceding result and fresh diagnostics under `evidence/continuation-*/`. Cleanup runs the
-normal cascade and absence checks even if its pre-delete audit reports findings. A cleanup pass does
-not qualify the service rows.
+artifacts and sufficient quota. Resume skips completed services and reuses the remaining AMIs. Each
+continuation stores the preceding result and fresh diagnostics under `evidence/continuation-*/`.
+Cleanup runs the normal cascade and absence checks even if its pre-delete audit reports findings. A
+cleanup pass does not qualify the service rows.
 
 **A refused handoff leaves the project billable.** Check the current `campaign.json` and the private
 diagnostics. Retry only after resolving the cause. If the checkpoint is gone, ownership has changed
@@ -461,8 +682,8 @@ $24 for work, $15 for fixed costs and $10 for cleanup. AWS may bill more if reso
 
 Record each check using the statuses in the [qualification policy](policy.md#results-and-retention).
 Explain inapplicable probes and preserve original failures after a corrected attempt. Assign an
-owner to each shared check. If access is lost or the cleanup window is approaching, stop new work
-and begin scoped recovery.
+owner to each shared check. Report approaching limits while work continues. If access is lost, an
+approved limit is reached or a safety check fails, stop new work and begin scoped recovery.
 
 When a failed image later builds, compare the failed and passing candidates in the runtime summary.
 Record model and runtime pins, instance type, context, failure, settings changed, and the outcome of

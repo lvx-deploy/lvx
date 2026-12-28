@@ -91,7 +91,7 @@ func TestWorkloadMatrixSpecRequiresPinnedAndBoundedInputs(t *testing.T) {
 }
 
 func TestLoadWorkloadRunConfigRequiresExplicitBounds(t *testing.T) {
-	values := map[string]string{EnvE2EAWSWorkloadRow: "regression", EnvE2EAWSWorkloadRevision: workloadMatrixRows["regression"].Revision, EnvE2EAWSWorkloadDigest: "", EnvE2EAWSWorkloadCeiling: "50", EnvE2EAWSWorkloadHourly: "500", EnvE2EAWSWorkloadFixed: "1000", EnvE2EAWSWorkloadReserve: "1000", EnvE2EAWSMaxGVTvCPUs: "8", EnvE2EAWSMaxGPUInstances: "1", EnvE2EAWSWorkloadStarted: "2026-11-24T00:00:00Z", EnvE2EAWSWorkloadDeadline: "2026-11-24T03:00:00Z", EnvE2EAWSWorkloadCleanupMinutes: "60"}
+	values := map[string]string{EnvE2EAWSWorkloadRow: "regression", EnvE2EAWSWorkloadRevision: workloadMatrixRows["regression"].Revision, EnvE2EAWSWorkloadDigest: "", EnvE2EAWSWorkloadCeiling: "50", EnvE2EAWSWorkloadHourly: "500", EnvE2EAWSWorkloadFixed: "1000", EnvE2EAWSWorkloadReserve: "1000", EnvE2EAWSMaxGVTvCPUs: "8", EnvE2EAWSMaxGPUInstances: "1", EnvE2EAWSWorkloadApprovedMinutes: "180", EnvE2EAWSWorkloadStarted: "2026-11-24T00:00:00Z", EnvE2EAWSWorkloadDeadline: "2026-11-24T03:00:00Z", EnvE2EAWSWorkloadCleanupMinutes: "60"}
 	getenv := func(key string) string { return values[key] }
 	spec, budget, err := loadWorkloadRunConfig(getenv)
 	if err != nil || spec.Row.ID != "regression" || budget.CeilingCents != 5000 {
@@ -108,9 +108,8 @@ func TestLoadWorkloadRunConfigRequiresExplicitBounds(t *testing.T) {
 	}
 	values[EnvE2EAWSWorkloadDigest] = ""
 	values[EnvE2EAWSWorkloadCeiling] = "none"
-	spec, budget, err = loadWorkloadRunConfig(getenv)
-	if err != nil || !spec.NoSpendCeiling || !budget.NoCeiling || spec.SpendCeilingUSD != 0 {
-		t.Fatalf("explicit no-ceiling selection was not preserved: %v", err)
+	if _, _, err = loadWorkloadRunConfig(getenv); err == nil {
+		t.Fatal("unlimited spending accepted")
 	}
 	values[EnvE2EAWSWorkloadCeiling] = ""
 	if _, _, err = loadWorkloadRunConfig(getenv); err == nil {

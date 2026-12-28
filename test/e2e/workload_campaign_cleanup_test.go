@@ -17,6 +17,7 @@ package e2e
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"slices"
 	"strings"
@@ -96,7 +97,11 @@ func (c *sharedWorkloadProject) verifyBaseline(ctx context.Context) error {
 	if result := c.h.RunLiveContext(ctx, "plan"); result.ExitCode != 0 || !strings.Contains(result.Output, "Result: NO CHANGES (0 operations)") {
 		return fmt.Errorf("shared project has pending operations")
 	}
-	auditErr := checkWorkloadAudit("shared", c.h.RunLiveContext(ctx, "project", "audit"))
+	audit := c.h.RunLiveContext(ctx, "project", "audit")
+	auditErr := checkWorkloadAudit("shared", audit)
+	if errors.Is(auditErr, errRecordedAudit) && campaignSSOFailure(audit) {
+		auditErr = errors.Join(errCampaignSSO, auditErr)
+	}
 	// An unchanged local plan does not establish live ALB or NAT readiness.
 	vpc := "Name=vpc-id,Values=" + b.vpc
 	ids, err := c.query(ctx, "ec2", "describe-nat-gateways", "--filter", vpc, "Name=state,Values=available", "--query", "NatGateways[].NatGatewayId")
@@ -180,7 +185,13 @@ func (c *sharedWorkloadProject) reset(ctx context.Context, imageID string, image
 		case <-time.After(15 * time.Second):
 		}
 	}
-	return c.verifyBaseline(ctx)
+	// Only the final read-only check can be deferred. Never retain after
+	// an interrupted delete or without proving the row resources are gone.
+	err = c.verifyBaseline(ctx)
+	if errors.Is(err, errCampaignSSO) {
+		return errResetSSO
+	}
+	return err
 }
 
 func (c *sharedWorkloadProject) rowAbsent(ctx context.Context, image concurrentImageIdentity, service concurrentServiceIdentity) (bool, error) {

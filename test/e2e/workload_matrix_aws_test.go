@@ -149,7 +149,11 @@ func runWorkloadScenario(t *testing.T, recovery bool) {
 		disarmFallback = registerModelDiversityFailureCleanup(t, h, repo, project)
 	}
 	run := workloadRun{h: h, repo: repo, project: project, root: root, runner: runner, commit: commit, cliHash: cliHash, sidecarHash: sidecarHash}
-	results, runErr := run.executeRow(context.Background(), spec, budget, preflight, evidenceDir, image, recovery, nil)
+	work := t.Context()
+	if !recovery {
+		work = startWorkWindow(t, evidenceDir, &budget, spec.CleanupTimeout, false)
+	}
+	results, runErr := run.executeRow(work, spec, budget, preflight, evidenceDir, image, recovery, nil)
 	if len(results) > 0 && results[len(results)-1].Name == "cascade cleanup and absence" && results[len(results)-1].Status == "PASS" {
 		disarmFallback()
 	}
@@ -625,7 +629,12 @@ func (run workloadRun) executeRow(workCtx context.Context, spec workloadMatrixSp
 	}
 	provision = wrapEvidence(provision)
 	checks = wrapEvidence(checks)
+	// An abort fails the run independently of the observed cleanup result.
+	var controlErr error
 	cleanup := workloadStep{Name: "cascade cleanup and absence", Run: func(ctx context.Context) error {
+		if shared == nil {
+			controlErr = budget.sealWindow()
+		}
 		captureErr := capture("before cleanup", nil)
 		var generatorErr error
 		if generator != nil && !generatorClean {
@@ -660,6 +669,9 @@ func (run workloadRun) executeRow(workCtx context.Context, spec workloadMatrixSp
 		cleanup.Name = "row cleanup and shared project verification"
 	}
 	results, runErr := executeBoundedWorkload(rowCtx, spec, budget, provision, checks, cleanup)
+	if controlErr != nil {
+		runErr = errors.Join(runErr, controlErr)
+	}
 	for _, result := range results {
 		t.Logf("%s: %s", result.Name, result.Status)
 	}

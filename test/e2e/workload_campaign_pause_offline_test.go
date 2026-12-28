@@ -70,7 +70,7 @@ func TestCampaignPauseLifecycle(t *testing.T) {
 					}
 					return &campaignPause{Reason: reason, Built: built}, nil
 				},
-				pauseAfterBuilds: mode == "planned",
+				retain: "on-audit-failure",
 				save: func(r campaignResult) error {
 					if (mode == "write" && r.Pause != nil) || (mode == "capture" && len(r.Phases) > 0 && r.Phases[0].Status == "FAIL" && r.Teardown == "NOT RUN") {
 						return errors.New("disk failure")
@@ -78,6 +78,9 @@ func TestCampaignPauseLifecycle(t *testing.T) {
 					saved = r
 					return nil
 				},
+			}
+			if mode == "planned" {
+				a.retain = "after-builds"
 			}
 			if mode == "unapproved" {
 				a.checkpoint = nil
@@ -249,6 +252,175 @@ func TestCampaignIdleInventory(t *testing.T) {
 	for _, pair := range [][2]string{{"abandon", ""}, {"cleanup", "after-builds"}, {"resume", "yes"}, {"", "always"}} {
 		if campaignControls(pair[0], pair[1]) == nil {
 			t.Fatal("unsafe controls accepted")
+		}
+	}
+}
+
+func TestCampaignSSODiagnostic(t *testing.T) {
+	const text = "FAIL Credential Resolution      AWS SSO session expired or not logged in\nResult: NOT READY"
+	for _, tc := range []struct {
+		code   int
+		output string
+		want   bool
+	}{
+		{1, text, true}, {1, strings.Replace(text, "NOT READY", "FAILED", 1), true}, {0, text, false}, {-1, text, false}, {1, "SSO timeout", false},
+		{1, "FAIL Credential Resolution  AccessDenied\nResult: NOT READY", false},
+		{1, "AWS SSO session expired or not logged in", false},
+	} {
+		if campaignSSOFailure(&CmdResult{ExitCode: tc.code, Output: tc.output}) != tc.want {
+			t.Fatalf("unexpected classification for %q", tc.output)
+		}
+	}
+	for _, mode := range []string{"on-sso-expiry", "on-audit-or-sso"} {
+		if campaignControls("", mode) != nil || campaignControls("resume", mode) != nil || campaignControls("cleanup", mode) == nil {
+			t.Fatalf("unexpected controls for %q", mode)
+		}
+	}
+}
+
+func TestCampaignSSOContinuation(t *testing.T) {
+	env := campaignEnv(t)
+	specs, b, err := loadSharedRows(func(k string) string { return env[k] })
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		trigger, retain, reason string
+		served                  int
+	}{
+		{"build", "on-sso-expiry", pauseBuildSSO, 0},
+		{"before second", "on-audit-or-sso", pauseBeforeRowSSO, 1},
+		{"reset", "on-sso-expiry", pauseResetSSO, 1},
+		{"cleanup", "on-sso-expiry", pauseResetSSO, 1},
+		{"before first", "on-sso-expiry", pauseBeforeRowSSO, 0},
+		{"build", "on-audit-failure", "", 0},
+		{"build", "", "", 0},
+		{"audit", "on-sso-expiry", "", 0},
+		{"audit", "on-audit-or-sso", "audit failed", 0},
+		{"lost inventory", "on-sso-expiry", "", 0},
+		{"active", "on-sso-expiry", "", 0},
+		{"last reset", "on-sso-expiry", "", 0},
+		{"prior failure", "on-sso-expiry", "", 0},
+		{"unrelated", "on-sso-expiry", "", 0},
+	} {
+		t.Run(tc.trigger+"/"+tc.retain, func(t *testing.T) {
+			var saved campaignResult
+			var invoked []string
+			var setups, builds, deletes int
+			resumed := false
+			a := campaignActions{
+				retain: tc.retain,
+				setup:  func(context.Context) error { setups++; return nil },
+				build: func(_ context.Context, rows []workloadMatrixSpec, measure measureBuildPhase) error {
+					builds++
+					return measure("build", []string{rows[0].Row.ID}, func() error {
+						switch tc.trigger {
+						case "build":
+							return errBuildSSO
+						case "audit":
+							return errBuildAudit
+						}
+						return nil
+					})
+				},
+				beforeService: func(context.Context) error {
+					if resumed {
+						return nil
+					}
+					switch tc.trigger {
+					case "before first", "lost inventory":
+						return errCampaignSSO
+					case "before second", "prior failure":
+						if len(invoked) == 1 {
+							return errCampaignSSO
+						}
+					case "unrelated":
+						return errors.New("access denied")
+					}
+					return nil
+				},
+				row: func(_ context.Context, s workloadMatrixSpec) (string, error) {
+					invoked = append(invoked, s.Row.ID)
+					if !resumed {
+						switch tc.trigger {
+						case "active":
+							return "BLOCKED", errCampaignSSO
+						case "prior failure":
+							return "FAIL", nil
+						case "reset", "cleanup":
+							return "BLOCKED", errResetSSO
+						case "last reset":
+							if len(invoked) == 2 {
+								return "BLOCKED", errResetSSO
+							}
+						}
+					}
+					return "PASS", nil
+				},
+				checkpoint: func(_ context.Context, reason string) (*campaignPause, error) {
+					if tc.trigger == "lost inventory" {
+						return nil, errors.New("inventory unavailable")
+					}
+					return &campaignPause{Reason: reason, Built: len(specs) - len(invoked)}, nil
+				},
+				teardown: func(context.Context) error { deletes++; return nil },
+				save:     func(r campaignResult) error { r.Rows = slices.Clone(r.Rows); saved = r; return nil },
+			}
+			run := func() error { return executeCampaign(t.Context(), env[envCampaignCommit], specs, b, a) }
+			err := run()
+			if tc.reason == "" {
+				if err == nil || errors.Is(err, errCampaignPaused) || saved.Pause != nil || deletes != 1 {
+					t.Fatalf("unsafe pause or missing cleanup: %v", err)
+				}
+				return
+			}
+			if !errors.Is(err, errCampaignPaused) || deletes != 0 || saved.Pause == nil || saved.Pause.Reason != tc.reason || saved.Pause.Served != tc.served || len(invoked) != tc.served {
+				t.Fatalf("unexpected checkpoint: %v %+v", err, saved.Pause)
+			}
+			prior := saved
+			tampered := prior
+			tampered.Rows = slices.Clone(prior.Rows)
+			tampered.Rows[tc.served].Status = "PASS"
+			if validatePauseHistory(tampered, specs) == nil {
+				t.Fatal("accepted changed row history")
+			}
+			resumed = true
+			a.previous = &prior
+			a.cleanupOnly = tc.trigger == "cleanup"
+			a.retain = ""
+			if err := run(); err != nil {
+				t.Fatal(err)
+			}
+			if setups != 1 || builds != 1 || deletes != 1 || saved.Pause != nil || saved.Teardown != "PASS" {
+				t.Fatal("repeated setup, builds, or cleanup")
+			}
+			if a.cleanupOnly {
+				if len(invoked) != 1 || saved.Rows[0].Status != "BLOCKED" {
+					t.Fatal("cleanup ran a service or changed the interrupted result")
+				}
+			} else if !slices.Equal(invoked, []string{"general-g5", "general-g6"}) || saved.Rows[0].Status != "PASS" || saved.Rows[1].Status != "PASS" {
+				t.Fatalf("incorrect continuation: %v", invoked)
+			}
+			if tc.reason == pauseResetSSO && prior.Rows[0].Status != "BLOCKED" {
+				t.Fatal("lost interrupted reset evidence")
+			}
+		})
+	}
+}
+
+func TestCampaignSSOResetRequiresSuccessfulChecks(t *testing.T) {
+	for _, fail := range []bool{true, false} {
+		check := workloadStep{Name: "reasoning API", Run: func(context.Context) error {
+			if fail {
+				return errors.New("failed assertion")
+			}
+			return nil
+		}}
+		cleanup := workloadStep{Name: "row cleanup and shared project verification", Run: func(context.Context) error { return errResetSSO }}
+		steps, err := executeWorkloadSteps(t.Context(), nil, []workloadStep{check}, cleanup, time.Minute)
+		status, err := campaignRowOutcome(steps, err)
+		if status != "BLOCKED" || (err == errResetSSO) == fail {
+			t.Fatalf("fail=%v, %v, %v", fail, steps, err)
 		}
 	}
 }

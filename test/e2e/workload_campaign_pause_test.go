@@ -36,11 +36,19 @@ import (
 )
 
 const (
+	pauseOperator     = "operator requested"
+	pauseBuildSSO     = "SSO expired after build"
+	pauseResetSSO     = "SSO expired during reset verification"
+	pauseBeforeRowSSO = "SSO expired before service"
 	envCampaignAction = "LVX_E2E_AWS_CAMPAIGN_ACTION"
 	envCampaignRetain = "LVX_E2E_AWS_CAMPAIGN_RETAIN"
 )
 
 var (
+	errBatchDrained   = errors.New("operator pause after verified build batch")
+	errCampaignSSO    = errors.New("campaign preflight needs AWS SSO sign-in")
+	errBuildSSO       = errors.New("post-build verification needs AWS SSO sign-in")
+	errResetSSO       = errors.New("row removal verified, shared verification needs AWS SSO sign-in")
 	errCampaignPaused = errors.New("PAUSED: project retained without a timer, AWS charges continue. Explicitly resume or clean up this workspace")
 	errRecordedAudit  = errors.New("shared audit diagnostic saved")
 	errBuildAudit     = errors.New("post-build audit blocked")
@@ -50,10 +58,25 @@ func campaignControls(action, retain string) error {
 	if action != "" && action != "resume" && action != "cleanup" {
 		return fmt.Errorf("expected campaign action resume, cleanup or unset")
 	}
-	if retain != "" && (action == "cleanup" || (retain != "on-audit-failure" && retain != "after-builds")) {
-		return fmt.Errorf("expected explicit retention on-audit-failure or after-builds, unset for cleanup")
+	if retain != "" && (action == "cleanup" || (!pauseOnAudit(retain) && !pauseOnSSO(retain))) {
+		return fmt.Errorf("expected retention on-audit-failure, after-builds, on-sso-expiry or on-audit-or-sso, unset for cleanup")
 	}
 	return nil
+}
+
+func pauseOnAudit(retain string) bool {
+	return retain == "on-audit-failure" || retain == "after-builds" || retain == "on-audit-or-sso"
+}
+
+func pauseOnSSO(retain string) bool {
+	return retain == "on-sso-expiry" || retain == "on-audit-or-sso"
+}
+
+// Match only the frozen CLI's credential-resolution diagnostic. A timeout,
+// permission error or unrelated failed check must never authorize retention.
+func campaignSSOFailure(r *CmdResult) bool {
+	return r != nil && r.ExitCode > 0 && strings.Contains(r.Output, "Credential Resolution") &&
+		strings.Contains(r.Output, "AWS SSO session expired or not logged in") && (strings.Contains(r.Output, "Result: NOT READY") || strings.Contains(r.Output, "Result: FAILED"))
 }
 
 // An advisory lock lasts for the entire invocation, including the ownership checks.
@@ -75,7 +98,8 @@ func lockCampaignProject(dir string) (*os.File, error) {
 type campaignPause struct {
 	Reason       string
 	At           time.Time
-	Built        int
+	Built        int // Remaining, verified AMIs.
+	Served       int
 	Binding, NAT string
 	Budget       workloadBudget
 }
@@ -120,16 +144,11 @@ func (c *sharedWorkloadProject) readPause(dir string, specs []workloadMatrixSpec
 		r.CLIHash != c.cliHash || r.SidecarHash != c.sidecarHash || r.BuildConcurrency != c.concurrency {
 		return r, fmt.Errorf("paused candidate, project or build settings changed")
 	}
-	if !(cp.Reason == "builds complete" && cp.Built == len(specs) && r.Builds == "PASS" || cp.Reason == "audit failed" && r.Builds == "FAIL") {
-		return r, fmt.Errorf("invalid campaign pause point")
+	if err := validatePauseHistory(r, specs); err != nil {
+		return r, err
 	}
 	if cp.At.IsZero() || !c.budget.Started.After(cp.At) {
-		return r, fmt.Errorf("a new approved work window after the pause is required")
-	}
-	for i, s := range specs {
-		if r.Rows[i].ID != s.Row.ID || r.Rows[i].Status != "NOT RUN" {
-			return r, fmt.Errorf("campaign order or service history changed")
-		}
+		return r, fmt.Errorf("a new approved budget starting after the pause is required")
 	}
 	// Keep every failed recheck and the original result, even across repeated resumes.
 	attempt, err := os.MkdirTemp(dir, "continuation-")
@@ -144,16 +163,65 @@ func (c *sharedWorkloadProject) readPause(dir string, specs []workloadMatrixSpec
 	return r, nil
 }
 
+// Only rows whose images were removed can precede the retained suffix.
+// A blocked reset still needs the full live baseline check on resume.
+func validatePauseHistory(r campaignResult, specs []workloadMatrixSpec) error {
+	cp := r.Pause
+	if cp == nil || len(r.Rows) != len(specs) || cp.Served < 0 || cp.Served >= len(specs) || cp.Built < 1 || cp.Built > len(specs)-cp.Served {
+		return fmt.Errorf("invalid retained row counts")
+	}
+	valid := false
+	switch cp.Reason {
+	case pauseOperator:
+		valid = (r.Builds == "PASS" && cp.Built == len(specs)-cp.Served) ||
+			(r.Builds == "PAUSED" && cp.Served == 0 && cp.Built < len(specs))
+	case "builds complete":
+		valid = cp.Served == 0 && cp.Built == len(specs) && r.Builds == "PASS"
+	case "audit failed", pauseBuildSSO:
+		valid = cp.Served == 0 && r.Builds == "FAIL"
+	case pauseBeforeRowSSO, pauseResetSSO:
+		valid = cp.Built == len(specs)-cp.Served && r.Builds == "PASS" && (cp.Reason != pauseResetSSO || cp.Served > 0)
+	}
+	if !valid {
+		return fmt.Errorf("invalid campaign pause point")
+	}
+	for i, s := range specs {
+		want := "NOT RUN"
+		if i < cp.Served {
+			want = "PASS"
+		}
+		if i == cp.Served-1 && cp.Reason == pauseResetSSO {
+			want = "BLOCKED"
+		}
+		if r.Rows[i].ID != s.Row.ID || r.Rows[i].Status != want {
+			return fmt.Errorf("campaign order or service history changed")
+		}
+	}
+	return nil
+}
+
 // Rebuild only the in-memory indexes. The original live plan and state remain authoritative.
 func (c *sharedWorkloadProject) restoreImages(p plan.Project, s state.Project, specs []workloadMatrixSpec, cp campaignPause) error {
-	if cp.Built < 1 || cp.Built > len(specs) || len(p.Images) != cp.Built {
+	if cp.Served < 0 || cp.Served >= len(specs) || cp.Built < 1 || cp.Built > len(specs)-cp.Served || len(p.Images) != cp.Built {
 		return fmt.Errorf("paused image count changed")
 	}
 	identities, err := concurrentImageIdentities(s, p.Images, true)
 	if err != nil {
 		return err
 	}
-	for _, spec := range specs[:cp.Built] {
+	// A completed row can have a distinct model whose weights remain in storage.
+	for _, spec := range specs[:cp.Served] {
+		pin := campaignPin(spec)
+		for _, m := range p.Models {
+			if m.Resolved != nil && m.Resolved.Source.HFRepoID()+":"+m.Resolved.Source.HFRevision() == pin {
+				c.models[pin] = m.ID
+			}
+		}
+		if c.models[pin] == "" {
+			return fmt.Errorf("missing staged model for completed row")
+		}
+	}
+	for _, spec := range specs[cp.Served : cp.Served+cp.Built] {
 		found := false
 		for i, img := range p.Images {
 			if img.Name != "qual-"+spec.Row.ID {
@@ -260,7 +328,7 @@ func (c *sharedWorkloadProject) checkpoint(ctx context.Context, dir, reason stri
 		return nil, err
 	}
 	if len(c.ready) == 0 || c.baseline.nat == "" || c.generator != nil {
-		return nil, fmt.Errorf("campaign not at a build boundary")
+		return nil, fmt.Errorf("campaign has no idle image checkpoint")
 	}
 	if err := c.verifyIdleInventory(ctx); err != nil {
 		return nil, err
@@ -269,7 +337,7 @@ func (c *sharedWorkloadProject) checkpoint(ctx context.Context, dir, reason stri
 	if err != nil || binding != before {
 		return nil, fmt.Errorf("campaign project files changed during idle verification")
 	}
-	return &campaignPause{At: time.Now().UTC(), Reason: reason, Built: len(c.ready), Binding: binding, NAT: c.baseline.nat, Budget: c.budget}, nil
+	return &campaignPause{At: time.Now().UTC(), Reason: reason, Built: len(c.ready), Binding: binding, NAT: c.baseline.nat}, nil
 }
 
 func sameSnapshotSet(a, b []string) bool {

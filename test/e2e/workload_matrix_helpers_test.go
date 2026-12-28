@@ -36,17 +36,18 @@ var workloadRevisionPattern = regexp.MustCompile(`^[0-9a-f]{40}$`)
 var workloadDigestPattern = regexp.MustCompile(`^sha256:[0-9a-f]{64}$`)
 
 const (
-	EnvE2EAWSRunWorkloadMatrix      = "LVX_E2E_AWS_RUN_WORKLOAD_MATRIX"
-	EnvE2EAWSWorkloadRow            = "LVX_E2E_AWS_WORKLOAD_ROW"
-	EnvE2EAWSWorkloadRevision       = "LVX_E2E_AWS_WORKLOAD_REVISION"
-	EnvE2EAWSWorkloadDigest         = "LVX_E2E_AWS_WORKLOAD_RUNTIME_DIGEST"
-	EnvE2EAWSWorkloadCeiling        = "LVX_E2E_AWS_WORKLOAD_CEILING_USD"
-	EnvE2EAWSWorkloadHourly         = "LVX_E2E_AWS_WORKLOAD_HOURLY_CENTS"
-	EnvE2EAWSWorkloadFixed          = "LVX_E2E_AWS_WORKLOAD_FIXED_CENTS"
-	EnvE2EAWSWorkloadReserve        = "LVX_E2E_AWS_WORKLOAD_RESERVE_CENTS"
-	EnvE2EAWSWorkloadStarted        = "LVX_E2E_AWS_WORKLOAD_STARTED_UTC"
-	EnvE2EAWSWorkloadDeadline       = "LVX_E2E_AWS_WORKLOAD_DEADLINE_UTC"
-	EnvE2EAWSWorkloadCleanupMinutes = "LVX_E2E_AWS_WORKLOAD_CLEANUP_MINUTES"
+	EnvE2EAWSRunWorkloadMatrix       = "LVX_E2E_AWS_RUN_WORKLOAD_MATRIX"
+	EnvE2EAWSWorkloadRow             = "LVX_E2E_AWS_WORKLOAD_ROW"
+	EnvE2EAWSWorkloadRevision        = "LVX_E2E_AWS_WORKLOAD_REVISION"
+	EnvE2EAWSWorkloadDigest          = "LVX_E2E_AWS_WORKLOAD_RUNTIME_DIGEST"
+	EnvE2EAWSWorkloadCeiling         = "LVX_E2E_AWS_WORKLOAD_CEILING_USD"
+	EnvE2EAWSWorkloadHourly          = "LVX_E2E_AWS_WORKLOAD_HOURLY_CENTS"
+	EnvE2EAWSWorkloadFixed           = "LVX_E2E_AWS_WORKLOAD_FIXED_CENTS"
+	EnvE2EAWSWorkloadReserve         = "LVX_E2E_AWS_WORKLOAD_RESERVE_CENTS"
+	EnvE2EAWSWorkloadApprovedMinutes = "LVX_E2E_AWS_WORKLOAD_APPROVED_MINUTES"
+	EnvE2EAWSWorkloadStarted         = "LVX_E2E_AWS_WORKLOAD_STARTED_UTC"
+	EnvE2EAWSWorkloadDeadline        = "LVX_E2E_AWS_WORKLOAD_DEADLINE_UTC"
+	EnvE2EAWSWorkloadCleanupMinutes  = "LVX_E2E_AWS_WORKLOAD_CLEANUP_MINUTES"
 )
 
 type workloadMatrixSpec struct {
@@ -57,7 +58,6 @@ type workloadMatrixSpec struct {
 	Revision, RuntimeDigest                   string
 	MaxModelLen, MaxGVTvCPUs, MaxGPUInstances int
 	SpendCeilingUSD                           int
-	NoSpendCeiling                            bool
 	Deadline, CleanupTimeout                  time.Duration
 }
 
@@ -85,14 +85,9 @@ func loadWorkloadRunConfig(getenv func(string) string) (workloadMatrixSpec, work
 		}
 		return value, nil
 	}
-	var ceiling int64
-	noCeiling := strings.TrimSpace(getenv(EnvE2EAWSWorkloadCeiling)) == "none"
-	if !noCeiling {
-		var err error
-		ceiling, err = parseInt(EnvE2EAWSWorkloadCeiling)
-		if err != nil {
-			return workloadMatrixSpec{}, workloadBudget{}, err
-		}
+	ceiling, err := parseInt(EnvE2EAWSWorkloadCeiling)
+	if err != nil {
+		return workloadMatrixSpec{}, workloadBudget{}, err
 	}
 	hourly, err := parseInt(EnvE2EAWSWorkloadHourly)
 	if err != nil {
@@ -122,9 +117,24 @@ func loadWorkloadRunConfig(getenv func(string) string) (workloadMatrixSpec, work
 	if err != nil {
 		return workloadMatrixSpec{}, workloadBudget{}, fmt.Errorf("set the UTC workload start timestamp")
 	}
-	deadline, err := time.Parse(time.RFC3339, strings.TrimSpace(getenv(EnvE2EAWSWorkloadDeadline)))
-	if err != nil {
-		return workloadMatrixSpec{}, workloadBudget{}, fmt.Errorf("set the UTC workload deadline")
+	if started.Nanosecond() != 0 {
+		return workloadMatrixSpec{}, workloadBudget{}, fmt.Errorf("use a whole-second start timestamp")
+	}
+	budget := workloadBudget{CeilingCents: ceiling * 100, HourlyEnvelopeCents: hourly, FixedEnvelopeCents: fixed, CleanupReserveCents: reserve, Started: started.UTC()}
+	rawDeadline := strings.TrimSpace(getenv(EnvE2EAWSWorkloadDeadline))
+	if rawDeadline == "" && strings.TrimSpace(getenv(EnvE2EAWSWorkloadApprovedMinutes)) == "" {
+		budget.Completion = true
+		budget.WorkDeadline, err = budget.spendingLimit()
+		if err != nil {
+			return workloadMatrixSpec{}, workloadBudget{}, err
+		}
+	} else {
+		deadline, parseErr := time.Parse(time.RFC3339, rawDeadline)
+		approved, err := parseInt(EnvE2EAWSWorkloadApprovedMinutes)
+		if parseErr != nil || err != nil || approved > 1440 || deadline.Sub(started) != time.Duration(approved)*time.Minute {
+			return workloadMatrixSpec{}, workloadBudget{}, fmt.Errorf("set both the deadline and matching approved minutes (1 to 1440), or omit both for completion")
+		}
+		budget.WorkDeadline = deadline.UTC()
 	}
 	cleanupTime := time.Duration(cleanup) * time.Minute
 	if pin := strings.TrimSpace(getenv(EnvE2EAWSWorkloadRevision)); pin != "" && pin != row.Revision {
@@ -134,8 +144,7 @@ func loadWorkloadRunConfig(getenv func(string) string) (workloadMatrixSpec, work
 		return workloadMatrixSpec{}, workloadBudget{}, fmt.Errorf("runtime digest differs from campaign")
 	}
 	approvedRow := row
-	spec := workloadMatrixSpec{Row: row, ApprovedRow: &approvedRow, Campaign: campaign, ManifestPath: manifestPath, ManifestSHA256: manifestHash, Revision: row.Revision, RuntimeDigest: campaign.RuntimeDigest, MaxModelLen: row.MaxModelLen, MaxGVTvCPUs: int(gvt), MaxGPUInstances: int(gpu), SpendCeilingUSD: int(ceiling), NoSpendCeiling: noCeiling, Deadline: deadline.Sub(started) + cleanupTime, CleanupTimeout: cleanupTime}
-	budget := workloadBudget{CeilingCents: ceiling * 100, NoCeiling: noCeiling, HourlyEnvelopeCents: hourly, FixedEnvelopeCents: fixed, CleanupReserveCents: reserve, Started: started, WorkDeadline: deadline}
+	spec := workloadMatrixSpec{Row: row, ApprovedRow: &approvedRow, Campaign: campaign, ManifestPath: manifestPath, ManifestSHA256: manifestHash, Revision: row.Revision, RuntimeDigest: campaign.RuntimeDigest, MaxModelLen: row.MaxModelLen, MaxGVTvCPUs: int(gvt), MaxGPUInstances: int(gpu), SpendCeilingUSD: int(ceiling), Deadline: budget.WorkDeadline.Sub(started) + cleanupTime, CleanupTimeout: cleanupTime}
 	if err := spec.validate(); err != nil {
 		return spec, budget, err
 	}
@@ -156,7 +165,7 @@ func (s workloadMatrixSpec) validate() error {
 	if !workloadRevisionPattern.MatchString(s.Revision) || !workloadDigestPattern.MatchString(s.RuntimeDigest) {
 		return fmt.Errorf("workload requires an immutable model revision and runtime digest")
 	}
-	if s.MaxModelLen != 8192 || s.MaxGVTvCPUs <= 0 || s.MaxGPUInstances < 1 || s.MaxGPUInstances > 2 || (s.NoSpendCeiling && s.SpendCeilingUSD != 0) || (!s.NoSpendCeiling && s.SpendCeilingUSD <= 0) {
+	if s.MaxModelLen != 8192 || s.MaxGVTvCPUs <= 0 || s.MaxGPUInstances < 1 || s.MaxGPUInstances > 2 || s.SpendCeilingUSD <= 0 {
 		return fmt.Errorf("workload limits are missing or outside the reviewed matrix")
 	}
 	if s.Deadline <= 0 || s.CleanupTimeout <= 0 || s.CleanupTimeout >= s.Deadline {
@@ -243,7 +252,7 @@ func executeBoundedWorkload(ctx context.Context, spec workloadMatrixSpec, budget
 	if err := budget.validate(); err != nil {
 		return nil, err
 	}
-	if spec.NoSpendCeiling != budget.NoCeiling || int64(spec.SpendCeilingUSD)*100 != budget.CeilingCents || budget.WorkDeadline.Sub(budget.Started) > spec.Deadline-spec.CleanupTimeout {
+	if int64(spec.SpendCeilingUSD)*100 != budget.CeilingCents || budget.WorkDeadline.Sub(budget.Started) > spec.Deadline-spec.CleanupTimeout {
 		return nil, fmt.Errorf("budget and cleanup deadlines do not match the approved workload")
 	}
 	if err := budget.check(time.Now()); err != nil {
@@ -265,7 +274,7 @@ func executeBoundedWorkload(ctx context.Context, spec workloadMatrixSpec, budget
 		}
 		return out
 	}
-	workCtx, cancel := context.WithDeadline(ctx, budget.WorkDeadline)
+	workCtx, cancel := budget.workContext(ctx)
 	defer cancel()
 	return executeWorkloadSteps(workCtx, wrap(provision), wrap(checks), cleanup, spec.CleanupTimeout)
 }
@@ -289,8 +298,13 @@ func executeWorkloadSteps(ctx context.Context, provision, checks []workloadStep,
 		err := cleanup.Run(cleanupCtx)
 		status := "PASS"
 		if err != nil {
-			status = "FAIL"
-			resultErr = errors.Join(resultErr, fmt.Errorf("cleanup failed"))
+			if err == errResetSSO && resultErr == nil {
+				status = "BLOCKED"
+				resultErr = errResetSSO
+			} else {
+				status = "FAIL"
+				resultErr = errors.Join(resultErr, fmt.Errorf("cleanup failed"))
+			}
 		}
 		results = append(results, workloadResult{ID: workloadStepID(cleanup.Name), Name: cleanup.Name, Status: status, ElapsedMS: time.Since(start).Milliseconds()})
 	}()

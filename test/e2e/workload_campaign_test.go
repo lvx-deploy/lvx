@@ -61,7 +61,7 @@ func loadSharedRows(getenv func(string) string) ([]workloadMatrixSpec, workloadB
 		if err != nil {
 			return nil, budget, err
 		}
-		if spec.Row.Purpose != "representative-workload" || spec.ManifestSHA256 != getenv(envCampaignHash) || b.NoCeiling {
+		if spec.Row.Purpose != "representative-workload" || spec.ManifestSHA256 != getenv(envCampaignHash) {
 			return nil, budget, fmt.Errorf("campaign requires representative workloads, the reviewed manifest hash and a finite budget")
 		}
 		if spec.Row.Gated && getenv(EnvE2EAWSRequireHuggingFace) != "1" {
@@ -174,14 +174,16 @@ func (r campaignResult) save(dir string) error {
 // A shared failure or an uncertain reset stops the batch. An isolated
 // assertion failure stays failed even if later workloads succeed.
 type campaignActions struct {
-	previous                      *campaignResult
-	cleanupOnly, pauseAfterBuilds bool
-	checkpoint                    func(context.Context, string) (*campaignPause, error)
-	setup                         func(context.Context) error
-	build                         func(context.Context, []workloadMatrixSpec, measureBuildPhase) error
-	row                           func(context.Context, workloadMatrixSpec) (string, error)
-	teardown                      func(context.Context) error
-	save                          func(campaignResult) error
+	previous      *campaignResult
+	cleanupOnly   bool
+	retain        string
+	beforeService func(context.Context) error
+	checkpoint    func(context.Context, string) (*campaignPause, error)
+	setup         func(context.Context) error
+	build         func(context.Context, []workloadMatrixSpec, measureBuildPhase) error
+	row           func(context.Context, workloadMatrixSpec) (string, error)
+	teardown      func(context.Context) error
+	save          func(campaignResult) error
 }
 
 func executeCampaign(ctx context.Context, commit string, specs []workloadMatrixSpec, budget workloadBudget, a campaignActions) (err error) {
@@ -192,18 +194,32 @@ func executeCampaign(ctx context.Context, commit string, specs []workloadMatrixS
 	for _, s := range specs {
 		result.Rows = append(result.Rows, workloadResult{ID: s.Row.ID, Name: s.Row.ID, Status: "NOT RUN"})
 	}
-	work, cancel := context.WithDeadline(ctx, budget.WorkDeadline)
+	work, cancel := budget.workContext(ctx)
 	defer cancel()
-	built := 0
+	built, served := 0, 0
+	ssoPause := pauseOnSSO(a.retain) && a.checkpoint != nil
+	if ssoPause && a.beforeService == nil {
+		return fmt.Errorf("missing session preflight")
+	}
 	if a.previous != nil {
+		// An abort just after verified handoff still owns final teardown.
 		if e := errors.Join(work.Err(), budget.check(time.Now())); e != nil {
-			return e
+			if _, controlErr := budget.pauseRequested(false); controlErr != errOperatorAbort {
+				return e
+			}
 		}
 		result = *a.previous
-		if result.Pause == nil || result.Pause.Built < 1 || result.Pause.Built > len(specs) || len(result.Rows) != len(specs) {
-			return fmt.Errorf("invalid campaign checkpoint")
+		if e := validatePauseHistory(result, specs); e != nil {
+			return e
 		}
-		built = result.Pause.Built
+		served = result.Pause.Served
+		built = served + result.Pause.Built
+		// The live handoff reverified the reset before claiming the checkpoint.
+		// Preserve the original blocked result in prior-campaign.json.
+		result.Rows = slices.Clone(result.Rows)
+		if !a.cleanupOnly && result.Pause.Reason == pauseResetSSO {
+			result.Rows[served-1].Status = "PASS"
+		}
 		result.Pause = nil
 		// Claim the checkpoint before any mutation. A failed claim leaves it available.
 		if e := a.save(result); e != nil {
@@ -216,10 +232,11 @@ func executeCampaign(ctx context.Context, commit string, specs []workloadMatrixS
 		if result.Pause != nil {
 			return
 		}
+		err = errors.Join(err, budget.sealWindow())
 		// One independent reserve, even when the work context has expired.
 		limit := specs[0].CleanupTimeout
 		end := time.Now().Add(limit)
-		if absolute := budget.WorkDeadline.Add(limit); absolute.Before(end) {
+		if absolute := budget.current().WorkDeadline.Add(limit); absolute.Before(end) {
 			end = absolute
 		}
 		cleanup, stop := context.WithDeadline(context.Background(), end)
@@ -261,6 +278,9 @@ func executeCampaign(ctx context.Context, commit string, specs []workloadMatrixS
 		if e := gate(); e != nil {
 			return errors.Join(cause, e)
 		}
+		if a.checkpoint == nil {
+			return errors.Join(cause, fmt.Errorf("missing idle verification"))
+		}
 		cp, e := a.checkpoint(work, reason)
 		if e != nil || cp == nil {
 			return errors.Join(cause, e, fmt.Errorf("cannot verify idle campaign for retention"))
@@ -268,7 +288,16 @@ func executeCampaign(ctx context.Context, commit string, specs []workloadMatrixS
 		if e := gate(); e != nil {
 			return errors.Join(cause, e)
 		}
+		if e := budget.sealWindow(); e != nil {
+			return errors.Join(cause, e)
+		}
+		cp.Budget = budget.current()
+		cp.Served = served
 		result.Pause = cp
+		if e := validatePauseHistory(result, specs); e != nil {
+			result.Pause = nil
+			return errors.Join(cause, e)
+		}
 		if e := a.save(result); e != nil {
 			result.Pause = nil
 			return errors.Join(cause, e)
@@ -305,23 +334,57 @@ func executeCampaign(ctx context.Context, commit string, specs []workloadMatrixS
 	}
 	if built < len(specs) {
 		if e := a.build(work, specs[built:], measure); e != nil {
+			if e == errBatchDrained {
+				if stop, controlErr := budget.pauseRequested(false); stop && controlErr == nil {
+					result.Builds = "PAUSED"
+					return pause(pauseOperator, nil)
+				}
+			}
 			result.Builds = "BLOCKED"
 			if len(result.Phases) > 0 && result.Phases[len(result.Phases)-1].Status == "FAIL" {
 				result.Builds = "FAIL"
 			}
-			if a.checkpoint != nil && errors.Is(e, errBuildAudit) {
+			if ssoPause && errors.Is(e, errBuildSSO) {
+				return pause(pauseBuildSSO, e)
+			}
+			if a.checkpoint != nil && pauseOnAudit(a.retain) && errors.Is(e, errBuildAudit) {
 				return pause("audit failed", e)
 			}
 			return e
 		}
 	}
 	result.Builds = "PASS"
-	if a.pauseAfterBuilds && a.checkpoint != nil && built < len(specs) {
+	if a.retain == "after-builds" && a.checkpoint != nil && built < len(specs) {
 		return pause("builds complete", nil)
 	}
-	for i, s := range specs {
+	for i := served; i < len(specs); i++ {
+		s := specs[i]
 		if e := gate(); e != nil {
 			return errors.Join(err, e)
+		}
+		if stop, controlErr := budget.pauseRequested(false); controlErr != nil {
+			return errors.Join(err, controlErr)
+		} else if stop && err == nil {
+			return pause(pauseOperator, nil)
+		}
+		if ssoPause {
+			if e := a.beforeService(work); e != nil {
+				if errors.Is(e, errCampaignSSO) && err == nil {
+					return pause(pauseBeforeRowSSO, e)
+				}
+				return errors.Join(err, e)
+			}
+			if e := gate(); e != nil {
+				return errors.Join(err, e)
+			}
+		}
+		if stop, controlErr := budget.pauseRequested(i == len(specs)-1); controlErr != nil {
+			return errors.Join(err, controlErr)
+		} else if stop {
+			if err != nil {
+				return errors.Join(err, fmt.Errorf("cannot pause with failed rows"))
+			}
+			return pause(pauseOperator, nil)
 		}
 		result.Rows[i].Status = "IN PROGRESS"
 		if e := a.save(result); e != nil {
@@ -331,6 +394,13 @@ func executeCampaign(ctx context.Context, commit string, specs []workloadMatrixS
 		status, rowErr := a.row(work, s)
 		result.Rows[i].ElapsedMS = time.Since(start).Milliseconds()
 		result.Rows[i].Status = status
+		if ssoPause && status == "BLOCKED" && rowErr == errResetSSO && err == nil && i+1 < len(specs) {
+			served = i + 1
+			return pause(pauseResetSSO, rowErr)
+		}
+		if status == "PASS" && rowErr == nil {
+			served = i + 1
+		}
 		if status != "PASS" {
 			err = errors.Join(err, fmt.Errorf("workload %s: %s", s.Row.ID, status))
 		}
@@ -347,6 +417,14 @@ func executeCampaign(ctx context.Context, commit string, specs []workloadMatrixS
 // Only localized assertions with a verified reset may continue. Never
 // convert a generator, overlap, privacy, access or cleanup failure into a pass.
 func campaignRowOutcome(steps []workloadResult, runErr error) (string, error) {
+	if len(steps) > 1 && runErr == errResetSSO && steps[len(steps)-1].Name == "row cleanup and shared project verification" && steps[len(steps)-1].Status == "BLOCKED" {
+		for _, step := range steps[:len(steps)-1] {
+			if step.Status != "PASS" {
+				return "BLOCKED", fmt.Errorf("cannot retain after a failed service check")
+			}
+		}
+		return "BLOCKED", errResetSSO
+	}
 	if len(steps) == 0 || steps[len(steps)-1].Name != "row cleanup and shared project verification" || steps[len(steps)-1].Status != "PASS" {
 		return "BLOCKED", errors.Join(runErr, fmt.Errorf("row did not restore the shared project"))
 	}

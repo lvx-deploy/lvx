@@ -124,6 +124,7 @@ class Recovery:
         env = dict(self.settings, HOME=str(Path.home()), PATH=PATH, NO_COLOR="1",
                    AWS_PROFILE=self.settings[PREFIX + "EXPECT_PROFILE"], AWS_REGION=region,
                    LVX_E2E_AWS="1", LVX_E2E_AWS_RECOVERY_CLI=str(self.root / "lvx"),
+                   LVX_E2E_AWS_WORKLOAD_APPROVED_MINUTES="480",
                    LVX_E2E_AWS_WORKLOAD_STARTED_UTC=utc(self.start),
                    LVX_E2E_AWS_WORKLOAD_DEADLINE_UTC=utc(self.start + 8 * 3600))
         if cleanup:

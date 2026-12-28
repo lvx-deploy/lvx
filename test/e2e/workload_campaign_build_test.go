@@ -114,6 +114,13 @@ func (c *sharedWorkloadProject) build(ctx context.Context, rows []workloadMatrix
 			return err
 		}
 		rows = rows[len(batch):]
+		if len(rows) > 0 {
+			if stop, err := c.budget.pauseRequested(false); err != nil {
+				return err
+			} else if stop {
+				return errBatchDrained
+			}
+		}
 	}
 	return nil
 }
@@ -220,8 +227,11 @@ func (c *sharedWorkloadProject) buildBatch(ctx context.Context, batch []workload
 		c.ready[id.ImageID] = campaignImage{batch[i].Row.ID, images[i], id}
 	}
 	err = c.verifyBaseline(ctx)
+	if errors.Is(err, errCampaignSSO) {
+		err = errors.Join(errBuildSSO, err)
+	}
 	if errors.Is(err, errRecordedAudit) {
-		return errors.Join(errBuildAudit, err)
+		err = errors.Join(errBuildAudit, err)
 	}
 	return err
 }

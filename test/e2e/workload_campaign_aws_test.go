@@ -145,7 +145,11 @@ func TestWorkloadCampaignAWS(t *testing.T) {
 			if err := c.verifyResume(handoff); err != nil {
 				t.Fatalf("Resume refused. Project remains paused and billable. %v", err)
 			}
-			prior.Phases = append(prior.Phases, campaignPhase{Name: "retained build verification", Status: "PASS", ElapsedMS: time.Since(started).Milliseconds()})
+			label := "retained build verification"
+			if prior.Pause.Reason == pauseResetSSO {
+				label = "retained images and interrupted reset verification"
+			}
+			prior.Phases = append(prior.Phases, campaignPhase{Name: label, Status: "PASS", ElapsedMS: time.Since(started).Milliseconds()})
 		}
 		previous = &prior
 	}
@@ -165,18 +169,25 @@ func TestWorkloadCampaignAWS(t *testing.T) {
 	}
 	t.Logf("campaign source=%s CLI sha256=%s sidecar sha256=%s manifest=%s", strings.TrimSpace(string(commit)), cliHash, sidecar, specs[0].ManifestSHA256)
 	actions := campaignActions{
-		previous: previous, cleanupOnly: action == "cleanup", pauseAfterBuilds: retain == "after-builds",
+		previous: previous, cleanupOnly: action == "cleanup", retain: retain,
 		setup: c.setup, build: c.build, row: c.row, teardown: c.teardown, save: func(r campaignResult) error {
 			r.BuildConcurrency, r.CLIHash, r.SidecarHash = c.concurrency, cliHash, sidecar
 			return r.save(dir)
 		},
 	}
-	if retain != "" {
-		actions.checkpoint = func(ctx context.Context, reason string) (*campaignPause, error) {
-			return c.checkpoint(ctx, dir, reason)
-		}
+	if pauseOnSSO(retain) {
+		actions.beforeService = func(ctx context.Context) error { return c.preflight(ctx, c.base) }
 	}
-	err = executeCampaign(t.Context(), strings.TrimSpace(string(commit)), specs, budget, actions)
+	// Manual retention has its own explicit approval, independent of automatic policies.
+	actions.checkpoint = func(ctx context.Context, reason string) (*campaignPause, error) {
+		return c.checkpoint(ctx, dir, reason)
+	}
+	work := t.Context()
+	if !actions.cleanupOnly {
+		work = startWorkWindow(t, c.dir, &budget, specs[0].CleanupTimeout, true)
+		c.budget = budget
+	}
+	err = executeCampaign(work, strings.TrimSpace(string(commit)), specs, budget, actions)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -230,7 +241,16 @@ func (c *sharedWorkloadProject) preflight(ctx context.Context, cfg liveScenarioP
 	if err != nil || strings.TrimSpace(string(commit)) != strings.TrimSpace(string(c.commit)) {
 		return fmt.Errorf("frozen source changed during campaign")
 	}
-	_, err = runLiveScenarioPreflight(ctx, cfg, liveScenarioPreflightDeps{Process: c.runner, RunCandidate: liveCandidatePreflightRunner(c.h)})
+	run := liveCandidatePreflightRunner(c.h)
+	var expired bool
+	_, err = runLiveScenarioPreflight(ctx, cfg, liveScenarioPreflightDeps{Process: c.runner, RunCandidate: func(ctx context.Context) *CmdResult {
+		r := run(ctx)
+		expired = campaignSSOFailure(r)
+		return r
+	}})
+	if err != nil && expired && ctx.Err() == nil {
+		return errCampaignSSO
+	}
 	return err
 }
 
