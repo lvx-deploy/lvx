@@ -1,10 +1,11 @@
 # vLLM 0.36.0 qualification
 
-**December 27, 2026 · Full qualification recommended.** Promotion decision **PENDING**. AWS
+**December 28, 2026 · Full qualification recommended.** Promotion decision **PENDING**. AWS
 qualification **BLOCKED**. The [T4 regression](#aws-t4-regression) passed. The
 [first G5/G6 pilot](#aws-g5-and-g6-pilot) built both images but stopped at the project audit.
 [EC2 capacity blocked the retry](#g5-and-g6-capacity-retry). In [Ohio](#ohio-g5-and-g6-pilot), G5
-passed. G6 reached the work deadline during measurement. Six configurations remain incomplete.
+passed. G6 reached the work deadline during measurement. The [G6 retry](#ohio-g6-retry) lost AWS
+access before service testing. Cleanup passed after sign-in. Six configurations remain incomplete.
 
 The recommended default remains `vllm@v0.34.0`. Two stable releases have shipped since that default.
 [The 0.36.0 review](https://github.com/lvx-deploy/lvx/issues/8) includes changes from
@@ -222,6 +223,43 @@ private log review found no flagged credentials or inference payloads. No manual
 
 The SSO recovery changes made during this attempt were tested offline only. They were outside the
 frozen candidate. They cannot recover an expired work deadline or deleted images.
+
+### Ohio G6 retry
+
+**December 28, 2026 · BLOCKED. Initial teardown FAIL. Recovery cleanup PASS.** Candidate
+`8f1f422888434805fda042f7d917afd14e9d68b5` used the same tracked manifest and runtime digest as the
+[Ohio pilot](#ohio-g5-and-g6-pilot). The only selected row was `general-g6` on `g6.2xlarge` with the
+same Qwen3.5-9B revision, 8,192-token context and 128 sequences. The frozen build, vet and offline
+tests passed. The earlier T4 result covers lifecycle checks on its own revision. Review and
+promotion remain pending.
+
+- CLI SHA-256 was `505173c3756bdd97512fb89366af7350d56474cc1e9de6c8744e8da681af6618`.
+- Linux AMD64 `lvx-auth` SHA-256 was
+  `7b5fb45d4ae51f3d842bc1dd3f85ea75f8aaecbfe5300f7444c0bf949983c114`.
+- One disposable project used all three zones in `us-east-2`. The limits allowed one build worker,
+  two GPUs and 16 G/VT vCPUs during overlap, and one `c6i.large` generator. The $50 ceiling included
+  $10 and two hours reserved for cleanup. Completion mode used a $15 fixed estimate and $3.50 per
+  active hour. There was no separate work deadline. Actual charges are unknown.
+
+Setup passed in 4m 24s. One GPU worker staged the weights and built the image. The local state
+recorded both as ready. The build and verification phase failed after 91m 37s. Both AWS CLI and
+fresh SDK access had worked before provisioning. During the build, SSO renewal returned
+`InvalidGrant` and the cached CLI role also became unavailable. Retrieving the deployed sidecar
+failed with expired credentials before its hash, worker termination or idle inventory could be
+verified. No resumable checkpoint was saved. The service, endpoint, key, measurement, overlap and
+reset were all `NOT RUN`. This attempt provides no evidence of a runtime incompatibility.
+
+The pre-delete audit and cascade failed on expired SSO. The runner recorded deletion intent and
+exited after a one-second teardown attempt. Direct absence checks could not run.
+
+**Recovery cleanup PASS.** After sign-in, the CLI and SDK verified the original account and the plan
+and state matched the archived project. No worker remained. The AMI was available and its snapshot
+complete. The pre-delete audit found one orphaned image task in the project's S3 bucket. The
+original cascade resumed five hours after the failed attempt and completed in 1m 59s. It removed the
+image, snapshot, task and remaining infrastructure. The project audit, scoped discovery and all 40
+independent checks passed. Two stale tags referred to an absent snapshot and deleted NAT gateway. No
+live resources were found. The private evidence scan flagged no credentials or inference payloads.
+This confirmed cleanup only. The G6 service remains untested on this revision.
 
 ## Remaining qualification
 
