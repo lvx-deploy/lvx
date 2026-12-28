@@ -140,6 +140,7 @@ type campaignPhase struct {
 type measureBuildPhase func(string, []string, func() error) error
 
 type campaignResult struct {
+	Savepoint       *campaignPause `json:",omitempty"`
 	Pause           *campaignPause `json:",omitempty"`
 	PreviousAttempt string         `json:",omitempty"`
 
@@ -174,16 +175,18 @@ func (r campaignResult) save(dir string) error {
 // A shared failure or an uncertain reset stops the batch. An isolated
 // assertion failure stays failed even if later workloads succeed.
 type campaignActions struct {
-	previous      *campaignResult
-	cleanupOnly   bool
-	retain        string
-	beforeService func(context.Context) error
-	checkpoint    func(context.Context, string) (*campaignPause, error)
-	setup         func(context.Context) error
-	build         func(context.Context, []workloadMatrixSpec, measureBuildPhase) error
-	row           func(context.Context, workloadMatrixSpec) (string, error)
-	teardown      func(context.Context) error
-	save          func(campaignResult) error
+	previous          *campaignResult
+	snapshot          func(string) (*campaignPause, error)
+	deferVerification bool
+	cleanupOnly       bool
+	retain            string
+	beforeService     func(context.Context) error
+	checkpoint        func(context.Context, string) (*campaignPause, error)
+	setup             func(context.Context) error
+	build             func(context.Context, []workloadMatrixSpec, measureBuildPhase) error
+	row               func(context.Context, workloadMatrixSpec) (string, error)
+	teardown          func(context.Context) error
+	save              func(campaignResult) error
 }
 
 func executeCampaign(ctx context.Context, commit string, specs []workloadMatrixSpec, budget workloadBudget, a campaignActions) (err error) {
@@ -197,6 +200,7 @@ func executeCampaign(ctx context.Context, commit string, specs []workloadMatrixS
 	work, cancel := budget.workContext(ctx)
 	defer cancel()
 	built, served := 0, 0
+	held := false
 	ssoPause := pauseOnSSO(a.retain) && a.checkpoint != nil
 	if ssoPause && a.beforeService == nil {
 		return fmt.Errorf("missing session preflight")
@@ -229,9 +233,10 @@ func executeCampaign(ctx context.Context, commit string, specs []workloadMatrixS
 		return fmt.Errorf("cleanup requires a paused campaign")
 	}
 	defer func() {
-		if result.Pause != nil {
+		if result.Pause != nil || held {
 			return
 		}
+		result.Savepoint = nil
 		err = errors.Join(err, budget.sealWindow())
 		// One independent reserve, even when the work context has expired.
 		limit := specs[0].CleanupTimeout
@@ -293,6 +298,7 @@ func executeCampaign(ctx context.Context, commit string, specs []workloadMatrixS
 		}
 		cp.Budget = budget.current()
 		cp.Served = served
+		result.Savepoint = nil
 		result.Pause = cp
 		if e := validatePauseHistory(result, specs); e != nil {
 			result.Pause = nil
@@ -304,9 +310,73 @@ func executeCampaign(ctx context.Context, commit string, specs []workloadMatrixS
 		}
 		return errors.Join(cause, errCampaignPaused)
 	}
+	// The current savepoint is valid only between mutations. The next intent
+	// invalidates it on disk before the corresponding action may start.
+	snapshot := func(reason string) error {
+		if a.snapshot == nil {
+			return a.save(result)
+		}
+		cp, e := a.snapshot(reason)
+		if e != nil || cp == nil {
+			return errors.Join(e, fmt.Errorf("cannot bind campaign savepoint"))
+		}
+		cp.Budget, cp.Served = budget.current(), served
+		check := result
+		check.Pause = cp
+		if e = validatePauseHistory(check, specs); e != nil {
+			return e
+		}
+		result.Savepoint = cp
+		return a.save(result)
+	}
+	hold := func(cause error) error {
+		if !a.deferVerification || !ssoPause || result.Savepoint == nil || result.Savepoint.Built == 0 || !errors.Is(cause, errReadExpired) {
+			return cause
+		}
+		point, e := a.snapshot(result.Savepoint.Reason)
+		if e != nil || point == nil || point.Binding != result.Savepoint.Binding || point.Built != result.Savepoint.Built {
+			return errors.Join(cause, e, fmt.Errorf("cannot confirm unchanged local recovery state"))
+		}
+		if e := gate(); e != nil {
+			return errors.Join(cause, e)
+		}
+		if e := budget.sealWindow(); e != nil {
+			return errors.Join(cause, e)
+		}
+		if e := a.save(result); e != nil {
+			return errors.Join(cause, e)
+		}
+		held = true
+		return errors.Join(cause, errVerificationPending)
+	}
+	if a.previous == nil {
+		if e := snapshot(saveNetwork); e != nil {
+			return e
+		}
+		if stop, e := budget.pauseRequested(false); e != nil {
+			return e
+		} else if stop && a.snapshot != nil {
+			return pause(saveNetwork, nil)
+		}
+	} else if a.snapshot != nil {
+		reason := a.previous.Pause.Reason
+		switch {
+		case served > 0:
+			reason = saveReset
+		case reason == saveStage || reason == saveNetwork:
+		default:
+			reason = saveVerified
+		}
+		if e := snapshot(reason); e != nil {
+			return e
+		}
+	}
 	measure := func(name string, ids []string, fn func() error) error {
 		if e := gate(); e != nil {
 			return e
+		}
+		if name == phaseStage || name == phaseImages {
+			result.Savepoint = nil
 		}
 		result.Phases = append(result.Phases, campaignPhase{Name: name, Rows: ids, Status: "IN PROGRESS"})
 		if e := a.save(result); e != nil {
@@ -320,6 +390,16 @@ func executeCampaign(ctx context.Context, commit string, specs []workloadMatrixS
 		if e != nil {
 			phase.Status = "FAIL"
 		}
+		if e == nil {
+			switch name {
+			case phaseStage:
+				return snapshot(saveStage)
+			case phaseImages:
+				return snapshot(saveImages)
+			case phaseVerify:
+				return snapshot(saveVerified)
+			}
+		}
 		if saveErr := a.save(result); saveErr != nil {
 			return fmt.Errorf("phase result (%v): %w", e, saveErr)
 		}
@@ -328,7 +408,9 @@ func executeCampaign(ctx context.Context, commit string, specs []workloadMatrixS
 	if e := gate(); e != nil {
 		return e
 	}
-	result.Builds = "IN PROGRESS"
+	if built < len(specs) {
+		result.Builds = "IN PROGRESS"
+	}
 	if e := a.save(result); e != nil {
 		return e
 	}
@@ -337,12 +419,18 @@ func executeCampaign(ctx context.Context, commit string, specs []workloadMatrixS
 			if e == errBatchDrained {
 				if stop, controlErr := budget.pauseRequested(false); stop && controlErr == nil {
 					result.Builds = "PAUSED"
+					if result.Savepoint != nil && result.Savepoint.Reason == saveStage {
+						return pause(saveStage, nil)
+					}
 					return pause(pauseOperator, nil)
 				}
 			}
 			result.Builds = "BLOCKED"
 			if len(result.Phases) > 0 && result.Phases[len(result.Phases)-1].Status == "FAIL" {
 				result.Builds = "FAIL"
+			}
+			if errors.Is(e, errReadExpired) {
+				return hold(e)
 			}
 			if ssoPause && errors.Is(e, errBuildSSO) {
 				return pause(pauseBuildSSO, e)
@@ -369,6 +457,9 @@ func executeCampaign(ctx context.Context, commit string, specs []workloadMatrixS
 		}
 		if ssoPause {
 			if e := a.beforeService(work); e != nil {
+				if errors.Is(e, errReadExpired) && err == nil {
+					return hold(e)
+				}
 				if errors.Is(e, errCampaignSSO) && err == nil {
 					return pause(pauseBeforeRowSSO, e)
 				}
@@ -386,6 +477,7 @@ func executeCampaign(ctx context.Context, commit string, specs []workloadMatrixS
 			}
 			return pause(pauseOperator, nil)
 		}
+		result.Savepoint = nil
 		result.Rows[i].Status = "IN PROGRESS"
 		if e := a.save(result); e != nil {
 			return errors.Join(err, e)
@@ -394,12 +486,15 @@ func executeCampaign(ctx context.Context, commit string, specs []workloadMatrixS
 		status, rowErr := a.row(work, s)
 		result.Rows[i].ElapsedMS = time.Since(start).Milliseconds()
 		result.Rows[i].Status = status
-		if ssoPause && status == "BLOCKED" && rowErr == errResetSSO && err == nil && i+1 < len(specs) {
+		if ssoPause && status == "BLOCKED" && rowErr == errResetSSO && err == nil {
 			served = i + 1
 			return pause(pauseResetSSO, rowErr)
 		}
-		if status == "PASS" && rowErr == nil {
+		if status == "PASS" && rowErr == nil && err == nil {
 			served = i + 1
+			if e := snapshot(saveReset); e != nil {
+				return e
+			}
 		}
 		if status != "PASS" {
 			err = errors.Join(err, fmt.Errorf("workload %s: %s", s.Row.ID, status))

@@ -49,7 +49,7 @@ func TestWorkloadMatrixAWS(t *testing.T) {
 func runWorkloadScenario(t *testing.T, recovery bool) {
 	t.Helper()
 	reportWorkloadPaths(t, "results.json")
-	if os.Getenv(envRunCampaign) != "" || os.Getenv(envCampaignRows) != "" || os.Getenv(envBuildConcurrency) != "" || os.Getenv(envCampaignAction) != "" || os.Getenv(envCampaignRetain) != "" {
+	if os.Getenv(envRunCampaign) != "" || os.Getenv(envCampaignRows) != "" || os.Getenv(envBuildConcurrency) != "" || os.Getenv(envCampaignAction) != "" || os.Getenv(envCampaignRetain) != "" || os.Getenv(envDeferVerification) != "" {
 		t.Fatal("isolated workloads cannot run with campaign controls")
 	}
 	spec, budget, err := loadWorkloadRunConfig(os.Getenv)
@@ -656,7 +656,7 @@ func (run workloadRun) executeRow(workCtx context.Context, spec workloadMatrixSp
 		cleanupErr := cleanupWorkloadProject(ctx, h, repo, runner, scope, project.AccountID, imageIdentity, serviceIdentity)
 		return errors.Join(captureErr, generatorErr, cleanupErr)
 	}}
-	if recovery {
+	if recovery || shared != nil {
 		for i := range provision {
 			provision[i] = recordRecoveryStep(evidenceDir, provision[i], false)
 		}
@@ -825,6 +825,9 @@ func verifyWorkloadSidecar(ctx context.Context, runner liveProcessRunner, scope 
 			case <-time.After(5 * time.Second):
 			}
 		}
+	}
+	if expiredAWSRead(fetchErr) {
+		return fmt.Errorf("retrieve deployed authentication sidecar: %w", errReadExpired)
 	}
 	if fetchErr != nil {
 		// The production runner emits only a command, exit code, and a

@@ -54,6 +54,10 @@ func TestWorkloadCampaignAWS(t *testing.T) {
 	if err := campaignControls(action, retain); err != nil {
 		t.Fatal(err)
 	}
+	deferSetting := os.Getenv(envDeferVerification)
+	if deferSetting != "" && (deferSetting != "1" || !pauseOnSSO(retain) || action == "cleanup") {
+		t.Fatal("deferred verification requires explicit SSO retention and an active campaign")
+	}
 	project := requireAWSProject(t)
 	if err := validateLiveWorkspace(root, project.Dir, project.ProjectID, project.Name); err != nil {
 		t.Fatal(err)
@@ -131,7 +135,7 @@ func TestWorkloadCampaignAWS(t *testing.T) {
 	defer cancel()
 	var previous *campaignResult
 	if action != "" {
-		prior, err := c.readPause(dir, specs)
+		prior, err := c.readPause(dir, specs, action)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -140,12 +144,17 @@ func TestWorkloadCampaignAWS(t *testing.T) {
 		if err := c.restoreImages(p, s, specs, *prior.Pause); err != nil {
 			t.Fatal(err)
 		}
-		if action == "resume" {
+		if action == "resume" || action == "recover" {
 			started := time.Now()
-			if err := c.verifyResume(handoff); err != nil {
-				t.Fatalf("Resume refused. Project remains paused and billable. %v", err)
+			if err := c.verifyResume(handoff, prior.Pause); err != nil {
+				t.Fatalf("Continuation refused. Project remains billable. Verify inventory and recovery status. %v", err)
 			}
-			label := "retained build verification"
+			if action == "recover" {
+				if e := captureWorkloadEvidence(handoff, c.runner, c.scope, c.project.Dir, c.dir, 1, "recovered campaign verification", "", prior.Pause.Budget.Started, nil, nil); e != nil {
+					t.Fatalf("Missing recovery evidence. Project remains billable. %v", e)
+				}
+			}
+			label := "retained project verification"
 			if prior.Pause.Reason == pauseResetSSO {
 				label = "retained images and interrupted reset verification"
 			}
@@ -153,7 +162,7 @@ func TestWorkloadCampaignAWS(t *testing.T) {
 		}
 		previous = &prior
 	}
-	if action != "resume" {
+	if action != "resume" && action != "recover" {
 		if err := c.preflight(handoff, c.base); err != nil {
 			t.Fatal(err)
 		}
@@ -169,14 +178,27 @@ func TestWorkloadCampaignAWS(t *testing.T) {
 	}
 	t.Logf("campaign source=%s CLI sha256=%s sidecar sha256=%s manifest=%s", strings.TrimSpace(string(commit)), cliHash, sidecar, specs[0].ManifestSHA256)
 	actions := campaignActions{
-		previous: previous, cleanupOnly: action == "cleanup", retain: retain,
+		snapshot: func(reason string) (*campaignPause, error) {
+			cp, err := c.localSavepoint(dir, reason)
+			if err != nil {
+				return nil, err
+			}
+			return cp, recoveryEvent(c.dir, reason, "RECORDED")
+		},
+		deferVerification: deferSetting == "1",
+		previous:          previous, cleanupOnly: action == "cleanup", retain: retain,
 		setup: c.setup, build: c.build, row: c.row, teardown: c.teardown, save: func(r campaignResult) error {
 			r.BuildConcurrency, r.CLIHash, r.SidecarHash = c.concurrency, cliHash, sidecar
 			return r.save(dir)
 		},
 	}
 	if pauseOnSSO(retain) {
-		actions.beforeService = func(ctx context.Context) error { return c.preflight(ctx, c.base) }
+		actions.beforeService = func(ctx context.Context) error {
+			if err := c.checkReadAccess(ctx); err != nil {
+				return err
+			}
+			return c.preflight(ctx, c.base)
+		}
 	}
 	// Manual retention has its own explicit approval, independent of automatic policies.
 	actions.checkpoint = func(ctx context.Context, reason string) (*campaignPause, error) {

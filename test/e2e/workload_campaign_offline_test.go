@@ -436,6 +436,22 @@ func TestSharedCampaignG5G6Planning(t *testing.T) {
 		if active.Images[0].OnDeploy != "" {
 			t.Fatal("resume planned a new image")
 		}
+		for _, kind := range []string{saveNetwork, saveStage, saveReset} {
+			p0, s0 := active, st
+			p0.Images, s0.Images = nil, nil
+			cp := campaignPause{Reason: kind, NAT: "nat"}
+			if kind == saveNetwork {
+				p0.Models, s0.Models = nil, nil
+			}
+			if kind == saveReset {
+				cp.Served = len(specs)
+				cp.CacheRepository = rebuilt.cacheRepository
+			}
+			resumed := sharedWorkloadProject{ready: map[string]campaignImage{}, models: map[string]string{}}
+			if err := resumed.restoreImages(p0, s0, specs, cp); err != nil || len(resumed.models) != len(p0.Models) {
+				t.Fatalf("restore %s: %v", kind, err)
+			}
+		}
 		// The first service reset removed only G5. A resumed campaign must
 		// still validate G6 against its own row, without rebuilding either.
 		remaining, observed := active, st

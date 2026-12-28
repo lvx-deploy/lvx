@@ -87,7 +87,11 @@ clean up only the original paused workspace under fresh approval. A nonzero resu
 establish a pause. Check the durable campaign record. Ask separately about SSO retention when a
 long run may cross a login renewal. Use `on-sso-expiry` for SSO alone or `on-audit-or-sso` when
 both cases are approved. Report the completed rows, any blocked reset, remaining images and idle
-charges. If no verified checkpoint exists, prioritize access and cleanup. Never restart an
+charges. Inspect the current [savepoint](../../../test/qualification/runbook.md#recover-a-completed-step)
+before deletion. For deferred verification, require separate approval for unverified GPU charges
+and set `LVX_E2E_AWS_CAMPAIGN_DEFER_VERIFICATION=1` only with approved SSO retention. Use
+`recover` under fresh approval for a current Savepoint and `resume` for Pause. Check worker absence
+and costs urgently when access returns. Without a valid continuation point, prioritize cleanup. Never restart an
 interrupted mutation on the assumption that login was the only failure.
 
 A setup, staging or build failure blocks the group. Continue after an isolated assertion failure

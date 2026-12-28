@@ -31,6 +31,12 @@ import (
 	"lvx-deploy/internal/types/state"
 )
 
+const (
+	phaseStage  = "shared model staging"
+	phaseImages = "image build and resume"
+	phaseVerify = "verify built images"
+)
+
 type campaignImage struct {
 	row      string
 	image    plan.Image
@@ -72,6 +78,9 @@ func (c *sharedWorkloadProject) build(ctx context.Context, rows []workloadMatrix
 		if err := c.budget.check(time.Now()); err != nil {
 			return err
 		}
+		if err := c.checkReadAccess(ctx); err != nil {
+			return err
+		}
 		types := map[string]int{}
 		for _, s := range rows[:min(c.concurrency, len(rows))] {
 			types[s.Row.InstanceType]++
@@ -97,10 +106,23 @@ func (c *sharedWorkloadProject) build(ctx context.Context, rows []workloadMatrix
 		// Two first-time consumers must never race to populate the same S3 prefix.
 		// Distinct pins are staged concurrently by their respective GPU workers.
 		if needsSharedStage(batch, c.models) {
-			err = measure("shared model staging", ids, func() error { return c.stage(ctx, batch[0]) })
+			err = measure(phaseStage, ids, func() error { return c.stage(ctx, batch[0]) })
+			if err == nil {
+				err = measure("verify staged model", ids, func() error { return c.verifyBaseline(ctx) })
+			}
+			if err == nil {
+				if stop, e := c.budget.pauseRequested(false); e != nil {
+					return e
+				} else if stop {
+					return errBatchDrained
+				}
+			}
 		}
 		if err == nil {
-			err = measure("image build and resume", ids, func() error { return c.buildBatch(ctx, batch) })
+			err = measure(phaseImages, ids, func() error { return c.buildBatch(ctx, batch) })
+		}
+		if err == nil {
+			err = measure(phaseVerify, ids, func() error { return c.verifyBatch(ctx, batch) })
 		}
 		capture, cancel := context.WithTimeout(ctx, time.Minute)
 		captureErr := captureWorkloadEvidence(capture, c.runner, c.scope, c.project.Dir, dir, 1, "campaign build batch", "", since, nil, err)
@@ -108,7 +130,11 @@ func (c *sharedWorkloadProject) build(ctx context.Context, rows []workloadMatrix
 		if err != nil || captureErr != nil {
 			c.h.t.Logf("Build batch stopped. Check the private checkpoint at %s.", filepath.Join(dir, "001"))
 			if captureErr != nil {
-				// Missing evidence always forces cleanup, even on an audit failure.
+				// Recovery repeats the log capture. Never mask an unrelated
+				// build or evidence failure with a later credential error.
+				if errors.Is(captureErr, errReadExpired) && (err == nil || errors.Is(err, errReadExpired) || errors.Is(err, errBuildSSO)) {
+					return errors.Join(err, captureErr)
+				}
 				return fmt.Errorf("build batch (%v): %w", err, captureErr)
 			}
 			return err
@@ -163,7 +189,7 @@ func (c *sharedWorkloadProject) stage(ctx context.Context, spec workloadMatrixSp
 		return fmt.Errorf("stage shared weights")
 	}
 	c.models[pin] = id
-	return c.verifyBaseline(ctx)
+	return nil
 }
 
 func (c *sharedWorkloadProject) buildBatch(ctx context.Context, batch []workloadMatrixSpec) error {
@@ -217,16 +243,30 @@ func (c *sharedWorkloadProject) buildBatch(ctx context.Context, batch []workload
 	if err != nil {
 		return err
 	}
+	for i, id := range identities {
+		c.ready[id.ImageID] = campaignImage{batch[i].Row.ID, images[i], id}
+	}
+	return nil
+}
+
+func (c *sharedWorkloadProject) verifyBatch(ctx context.Context, batch []workloadMatrixSpec) error {
+	ctx, cancel := context.WithTimeout(ctx, 15*time.Minute)
+	defer cancel()
 	if err := verifyWorkloadSidecar(ctx, c.runner, c.scope, c.repo, c.sidecarHash, c.h.t.TempDir()); err != nil {
 		return err
 	}
-	for i, id := range identities {
-		if err := waitForWorkloadWorkerTermination(ctx, c.runner, c.scope, id.WorkerInstance, 10*time.Second); err != nil {
+	for _, spec := range batch {
+		var worker string
+		for _, image := range c.ready {
+			if image.row == spec.Row.ID {
+				worker = image.identity.WorkerInstance
+			}
+		}
+		if err := waitForWorkloadWorkerTermination(ctx, c.runner, c.scope, worker, 10*time.Second); err != nil {
 			return err
 		}
-		c.ready[id.ImageID] = campaignImage{batch[i].Row.ID, images[i], id}
 	}
-	err = c.verifyBaseline(ctx)
+	err := c.verifyBaseline(ctx)
 	if errors.Is(err, errCampaignSSO) {
 		err = errors.Join(errBuildSSO, err)
 	}

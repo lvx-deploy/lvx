@@ -162,9 +162,9 @@ The verbose runner prints the project, plan, state, progress and evidence paths 
 when the test exits. Build and workload step failures also print the checkpoint path. Open
 `project/` to inspect the current files. Avoid edits and competing operations while the runner owns
 the project. After teardown, use the numbered snapshots in `evidence/` to see the earlier resources.
-Only an explicit `Pause` in the original `campaign.json` can resume a retained campaign. Snapshots
-cannot restore deleted resources. The [supervised recovery procedure](#inference-catalog-recovery)
-has its own workspace and watchdog.
+Check the current `Pause` or [unverified savepoint](#recover-a-completed-step) in the original
+`campaign.json`. Snapshots cannot restore deleted resources. The
+[supervised recovery procedure](#inference-catalog-recovery) has its own workspace and watchdog.
 
 ## Qualification credentials
 
@@ -253,16 +253,16 @@ python3 scripts/qualification_window.py abort "$WINDOW" --run-id "$RUN_ID"
 
 **Pause a shared campaign.** Get [separate approval](#pause-or-resume-a-shared-campaign) for
 continuing idle charges, including the monitoring and cleanup owner. No automatic retention setting
-is required for this request. A pause can take time. During setup or staging, the runner first
-finishes a build batch. During service testing it finishes the current row and reset. Work remains
-subject to the original limits.
+is required for this request. A pause can take time. The runner can pause after verified network
+setup, shared staging or a completed image batch. During service testing it finishes the current row
+and reset. Work remains subject to the original limits.
 
 ```bash
 python3 scripts/qualification_window.py pause "$WINDOW" --run-id "$RUN_ID" --approve-idle-charges
 ```
 
 Wait for a verified `Pause` in `$RUN/campaign.json`. A queued request alone cannot authorize resume.
-The runner needs a ready image and verified idle inventory. It rejects pause for an isolated
+The runner needs settled project files and verified idle inventory. It rejects pause for an isolated
 workload and once the last service starts, because the last reset removes the final image. If
 verification fails or the budget runs out, the runner attempts full cleanup. After the runner exits,
 use the [resume or cleanup procedure](#pause-or-resume-a-shared-campaign) for a paused project. The
@@ -453,11 +453,11 @@ the failed batch and mark unattempted service rows `NOT RUN`. After a context or
 fails, continue only if the other checks and reset pass. Keep the failed result. Uncertain model
 startup, quota or credential problems, privacy failures, missed deadlines, evidence errors or
 incomplete cleanup stop further work. Unless the runner records an
-[approved pause](#pause-or-resume-a-shared-campaign), it attempts one final project cascade within
-the cleanup reserve. It checks for remaining project instances, NAT gateways, AMIs, volumes,
-snapshots and launch templates alongside the audit and scoped purge preview. If the process is
-interrupted, inspect the retained state and recover the original project before starting another
-approved batch.
+[approved pause or verification hold](#pause-or-resume-a-shared-campaign), it attempts one final
+project cascade within the cleanup reserve. It checks for remaining project instances, NAT gateways,
+AMIs, volumes, snapshots and launch templates alongside the audit and scoped purge preview. If the
+process is interrupted, inspect the retained state and recover the original project before starting
+another approved batch.
 
 Review private `campaign.json` for setup, build status, batch membership, service rows and teardown.
 `SetupMS`, `TeardownMS` and `ElapsedMS` report wall time in milliseconds. Setup begins after
@@ -571,23 +571,25 @@ before starting the [shared campaign](#shared-compatibility-campaign), choose on
 | `on-sso-expiry`               | The frozen CLI reports expired SSO at a verified idle point described below      |
 | `on-audit-or-sso`             | Either the post-build audit failure or the SSO condition above                   |
 
-A pause requires ready images, settled models and networking, no pending plan, terminated workers
-and verified idle inventory. The runner checks the account, AMIs, backing snapshots, project
-instances, scaling groups, launch templates, volumes and serving resources. Setup, staging,
-incomplete builds, service failures, lost inventory access, evidence errors and exhausted budgets or
-time limits cannot produce a checkpoint. They follow the existing failure and cleanup rules.
+A pause requires settled networking, ready models and images where present, no pending plan,
+terminated workers and verified idle inventory. The runner checks the account, AMIs, backing
+snapshots, project instances, scaling groups, launch templates, volumes and serving resources.
+Unfinished setup or staging, incomplete builds, service failures, lost inventory access, evidence
+errors and exhausted budgets or time limits cannot produce a verified idle pause. They follow the
+existing failure and cleanup rules.
 
 **SSO recovery.** The AWS CLI can still have a working role when a new LVX Deploy process cannot
 refresh its SSO session. With SSO retention approved, the runner can pause after a completed build
 batch, before planning a service, or during the final verification of a service reset. It requires
 an explicit SSO diagnostic from strict preflight or the shared audit, independent access to verify
-idle inventory, and at least one remaining image. A reset also requires every service check to pass,
-removal of that row's resources and direct confirmation of their absence.
+idle inventory and unchanged project files. A verified reset can include the final row. A reset also
+requires every service check to pass, removal of that row's resources and direct confirmation of
+their absence.
 
-If both access paths expire, refresh the qualification profile immediately and verify cleanup. An
-interrupted deployment, a running service, an access denial or an ordinary timeout cannot produce an
-SSO checkpoint. Never replay a mutation or assume the project is idle after losing access. Only a
-runner built with these controls can use them.
+If both access paths expire, refresh the qualification profile immediately and check for a pending
+verification hold or cleanup. An interrupted deployment, a running service, an access denial or an
+ordinary timeout cannot produce an SSO checkpoint. Never replay a mutation or assume the project is
+idle after losing access. Only a runner built with these controls can use them.
 
 A paused test exits nonzero and prints `PAUSED`. Look for `Pause` in the original
 `$RUN/campaign.json`. Check its reason, time, remaining image count (`Built`), number of service
@@ -597,7 +599,36 @@ alone leaves it blocked. The runner exits, so the terminal can close. Keep the f
 Never edit the plan, state or result to force a continuation. A crash, interruption or archived
 snapshot does not create a pause.
 
-1. Review the pause reason, diagnostics, project and inventory. For the same frozen candidate, get
+#### Recover a completed step
+
+The runner atomically saves the current `Savepoint` in `campaign.json` after network setup, shared
+model staging, image creation, image verification and each successful service reset. Image creation
+records the settled plan and state binding, remaining image count and worker identities before the
+first sidecar check. Every new mutation clears the prior point first. The invocation's
+`progress.jsonl` records the boundaries. Each service directory also has `progress.jsonl` with check
+starts and outcomes. These journals explain what ran. They cannot restore an earlier state or
+restart a live service mid-check.
+
+**An unverified savepoint may still have running GPUs.** It does not establish a verified idle
+pause. Before launch, get separate approval for possible active worker and infrastructure costs
+without a timer or hard cap. Record the monitoring and cleanup owner. Only with that approval, set
+`LVX_E2E_AWS_CAMPAIGN_DEFER_VERIFICATION=1` alongside `on-sso-expiry` or `on-audit-or-sso`. If a
+read reports expired AWS credentials after a completed image and local files are unchanged, the
+runner can exit with `VERIFICATION REQUIRED` and preserve the current savepoint. Inspect the worker
+and costs immediately after sign-in. Without approval, expect cleanup. Access denial, ordinary
+errors, incomplete builds, active service failures and aborts do not permit this hold.
+
+Use only the current original `campaign.json` after the runner has stopped. For a crash, confirm
+that no other operator, deployment or cleanup owns the project. A current `Savepoint` permits a
+read-only recheck under fresh approval. `recover` verifies the frozen candidate, project files, AWS
+account, worker absence, artifacts, network, model pins, runtime cache, sidecar when applicable,
+quota, audit and no-op plan. It retries evidence collection before claiming the checkpoint. If
+verification fails, resolve that failure or use cleanup. Never resurrect an older savepoint, remove
+deletion intent or assume an orphaned resource is safe to ignore.
+
+#### Continue or clean up
+
+1. Review the checkpoint, diagnostics, project and inventory. For the same frozen candidate, get
    fresh approval for the next action and update the estimate to include past work and idle charges.
    Sign in again with `aws sso login --profile <qualification-profile>`. Check the CLI and SDK
    access, then set a fresh start after the pause, a spending ceiling and a cleanup reserve. Record
@@ -607,26 +638,32 @@ snapshot does not create a pause.
    project, account, region, profile, manifest, ordered rows, concurrency and campaign settings.
    Skip workspace creation, initialization and bootstrap.
 3. Choose **one** action below. Repeat the shared campaign test command with the updated limits.
-   Unset both controls afterwards.
+   Unset action and retention controls afterwards. Reapprove any retention for a new attempt.
 
 ```bash
-# Verify retained builds, build any remaining rows and test services in order.
-unset LVX_E2E_AWS_CAMPAIGN_RETAIN
+# For a verified Pause, resume the remaining work.
+unset LVX_E2E_AWS_CAMPAIGN_RETAIN LVX_E2E_AWS_CAMPAIGN_DEFER_VERIFICATION
 export LVX_E2E_AWS_CAMPAIGN_ACTION=resume
 ```
 
 ```bash
-# Delete the paused project without building or serving.
-unset LVX_E2E_AWS_CAMPAIGN_RETAIN
+# For a Savepoint, reverify first and continue only if every check passes.
+unset LVX_E2E_AWS_CAMPAIGN_RETAIN LVX_E2E_AWS_CAMPAIGN_DEFER_VERIFICATION
+export LVX_E2E_AWS_CAMPAIGN_ACTION=recover
+```
+
+```bash
+# Delete the retained project without building or serving.
+unset LVX_E2E_AWS_CAMPAIGN_RETAIN LVX_E2E_AWS_CAMPAIGN_DEFER_VERIFICATION
 export LVX_E2E_AWS_CAMPAIGN_ACTION=cleanup
 ```
 
-Both actions verify the project binding, candidate, binary hashes and unchanged working files.
-Resume also requires a new clean audit, strict preflight, the original network and cache, verified
-artifacts and sufficient quota. Resume skips completed services and reuses the remaining AMIs. Each
-continuation stores the preceding result and fresh diagnostics under `evidence/continuation-*/`.
-Cleanup runs the normal cascade and absence checks even if its pre-delete audit reports findings. A
-cleanup pass does not qualify the service rows.
+All actions verify the project binding, candidate, binary hashes and unchanged working files.
+Continuing work also requires a new clean audit, strict preflight, the original network and cache,
+verified artifacts and sufficient quota. Resume skips completed services and reuses the remaining
+AMIs. Each continuation stores the preceding result and fresh diagnostics under
+`evidence/continuation-*/`. Cleanup runs the normal cascade and absence checks even if its
+pre-delete audit reports findings. A cleanup pass does not qualify the service rows.
 
 **A refused handoff leaves the project billable.** Check the current `campaign.json` and the private
 diagnostics. Retry only after resolving the cause. If the checkpoint is gone, ownership has changed

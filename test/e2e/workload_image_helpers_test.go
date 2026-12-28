@@ -152,6 +152,9 @@ func waitForWorkloadWorkerTermination(ctx context.Context, runner liveProcessRun
 	for {
 		out, err := runner.Run(ctx, "aws", "ec2", "describe-instances", "--instance-ids", instanceID, "--query", "Reservations[].Instances[].State.Name", "--region", scope.Region, "--profile", scope.Profile, "--output", "json", "--no-cli-pager")
 		if err != nil {
+			if expiredAWSRead(err) {
+				return fmt.Errorf("image worker termination: %w", errReadExpired)
+			}
 			return fmt.Errorf("could not verify image worker termination")
 		}
 		var states []string

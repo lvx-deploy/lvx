@@ -138,6 +138,9 @@ func (c *sharedWorkloadProject) query(ctx context.Context, args ...string) ([]st
 		return nil, err
 	}
 	data, err := c.runner.Run(ctx, "aws", append(append(args, "--output", "json"), base...)...)
+	if expiredAWSRead(err) {
+		return nil, errReadExpired
+	}
 	var values []string
 	if err != nil || len(data) > maxLiveInventoryOutputBytes || json.Unmarshal(data, &values) != nil || values == nil {
 		return nil, fmt.Errorf("campaign inventory unavailable")

@@ -115,12 +115,14 @@ that configuration. Add isolated coverage when a change could affect the shared 
 differently on another GPU or model.
 
 An [explicitly approved pause](runbook.md#pause-or-resume-a-shared-campaign) can retain a verified
-idle project after a build batch or between service rows. SSO retention requires a confirmed sign-in
-failure, independent inventory access and at least one ready image. If SSO interrupts the last reset
-check after verified resource removal, keep that row blocked until the full verification succeeds.
-Preserve the original result. Resume only the same candidate with fresh approval, a clean audit and
-reverified resources. Retention does not count as cleanup or a pass. Every other interruption
-requires operator review before recovery.
+idle project after setup, staging, an image batch or a service reset. A verified SSO pause requires
+a confirmed sign-in failure and independent inventory access. A separate
+[verification hold](runbook.md#recover-a-completed-step) requires explicit approval for potentially
+active resources. Require fresh live verification before reusing any saved work. If SSO interrupts
+the last reset check after verified resource removal, keep that row blocked until the full
+verification succeeds. Preserve the original result. Resume only the same candidate with fresh
+approval, a clean audit and reverified resources. Retention does not count as cleanup or a pass.
+Every other interruption requires operator review before recovery.
 
 A failed shared prerequisite blocks the campaign. Mark untouched rows `NOT RUN`. A local failure
 remains a failure even if later rows pass. Stop on unsafe or ambiguous failures and on any failed

@@ -36,32 +36,46 @@ import (
 )
 
 const (
-	pauseOperator     = "operator requested"
-	pauseBuildSSO     = "SSO expired after build"
-	pauseResetSSO     = "SSO expired during reset verification"
-	pauseBeforeRowSSO = "SSO expired before service"
-	envCampaignAction = "LVX_E2E_AWS_CAMPAIGN_ACTION"
-	envCampaignRetain = "LVX_E2E_AWS_CAMPAIGN_RETAIN"
+	envDeferVerification = "LVX_E2E_AWS_CAMPAIGN_DEFER_VERIFICATION"
+	saveNetwork          = "shared network ready"
+	saveStage            = "shared model staged"
+	saveImages           = "image batch ready"
+	saveVerified         = "image batch verified"
+	saveReset            = "service reset verified"
+	pauseOperator        = "operator requested"
+	pauseBuildSSO        = "SSO expired after build"
+	pauseResetSSO        = "SSO expired during reset verification"
+	pauseBeforeRowSSO    = "SSO expired before service"
+	envCampaignAction    = "LVX_E2E_AWS_CAMPAIGN_ACTION"
+	envCampaignRetain    = "LVX_E2E_AWS_CAMPAIGN_RETAIN"
 )
 
 var (
-	errBatchDrained   = errors.New("operator pause after verified build batch")
-	errCampaignSSO    = errors.New("campaign preflight needs AWS SSO sign-in")
-	errBuildSSO       = errors.New("post-build verification needs AWS SSO sign-in")
-	errResetSSO       = errors.New("row removal verified, shared verification needs AWS SSO sign-in")
-	errCampaignPaused = errors.New("PAUSED: project retained without a timer, AWS charges continue. Explicitly resume or clean up this workspace")
-	errRecordedAudit  = errors.New("shared audit diagnostic saved")
-	errBuildAudit     = errors.New("post-build audit blocked")
+	errReadExpired         = errors.New("AWS credentials expired during read-only verification")
+	errVerificationPending = errors.New("VERIFICATION REQUIRED: worker termination and costs may be unverified. Sign in and inspect this project before recovery or cleanup")
+	errBatchDrained        = errors.New("operator pause after verified build batch")
+	errCampaignSSO         = errors.New("campaign preflight needs AWS SSO sign-in")
+	errBuildSSO            = errors.New("post-build verification needs AWS SSO sign-in")
+	errResetSSO            = errors.New("row removal verified, shared verification needs AWS SSO sign-in")
+	errCampaignPaused      = errors.New("PAUSED: project retained without a timer, AWS charges continue. Explicitly resume or clean up this workspace")
+	errRecordedAudit       = errors.New("shared audit diagnostic saved")
+	errBuildAudit          = errors.New("post-build audit blocked")
 )
 
 func campaignControls(action, retain string) error {
-	if action != "" && action != "resume" && action != "cleanup" {
-		return fmt.Errorf("expected campaign action resume, cleanup or unset")
+	if action != "" && action != "resume" && action != "recover" && action != "cleanup" {
+		return fmt.Errorf("expected campaign action resume, recover, cleanup or unset")
 	}
 	if retain != "" && (action == "cleanup" || (!pauseOnAudit(retain) && !pauseOnSSO(retain))) {
 		return fmt.Errorf("expected retention on-audit-failure, after-builds, on-sso-expiry or on-audit-or-sso, unset for cleanup")
 	}
 	return nil
+}
+
+// Only the fixed categories returned by execLiveProcessRunner qualify.
+// Generic credential failures, timeouts and permission denials are not expiry.
+func expiredAWSRead(err error) bool {
+	return err != nil && (strings.HasSuffix(err.Error(), "(expired AWS credentials)") || strings.HasSuffix(err.Error(), "(expired AWS SSO session)"))
 }
 
 func pauseOnAudit(retain string) bool {
@@ -96,12 +110,14 @@ func lockCampaignProject(dir string) (*os.File, error) {
 // Keep the resume token inside the atomically replaced campaign result.
 // No local profiles, credentials, environment dumps or serialized projects.
 type campaignPause struct {
-	Reason       string
-	At           time.Time
-	Built        int // Remaining, verified AMIs.
-	Served       int
-	Binding, NAT string
-	Budget       workloadBudget
+	Reason          string
+	At              time.Time
+	Built           int      // Remaining AMIs, subject to live verification on every continuation.
+	Workers         []string `json:",omitempty"`
+	CacheRepository string   `json:",omitempty"`
+	Served          int
+	Binding, NAT    string
+	Budget          workloadBudget
 }
 
 func campaignBinding(project liveAWSProject, dir string) (string, error) {
@@ -125,7 +141,7 @@ func campaignBinding(project liveAWSProject, dir string) (string, error) {
 	return fmt.Sprintf("%x", h.Sum(nil)), nil
 }
 
-func (c *sharedWorkloadProject) readPause(dir string, specs []workloadMatrixSpec) (campaignResult, error) {
+func (c *sharedWorkloadProject) readPause(dir string, specs []workloadMatrixSpec, action string) (campaignResult, error) {
 	var r campaignResult
 	path := filepath.Join(dir, "campaign.json")
 	info, err := os.Lstat(path)
@@ -133,12 +149,26 @@ func (c *sharedWorkloadProject) readPause(dir string, specs []workloadMatrixSpec
 		return r, fmt.Errorf("missing or unsafe private campaign checkpoint")
 	}
 	data, err := os.ReadFile(path)
-	if err != nil || json.Unmarshal(data, &r) != nil || r.Pause == nil {
-		return r, fmt.Errorf("campaign has no paused checkpoint")
+	if err != nil || json.Unmarshal(data, &r) != nil || (r.Pause == nil) == (r.Savepoint == nil) {
+		return r, fmt.Errorf("campaign has no unique continuation point")
+	}
+	if r.Savepoint != nil {
+		switch r.Savepoint.Reason {
+		case saveNetwork, saveStage, saveImages, saveVerified, saveReset:
+		default:
+			return r, fmt.Errorf("unexpected recovery boundary")
+		}
+		if action != "recover" && action != "cleanup" {
+			return r, fmt.Errorf("unverified savepoint requires recover or cleanup")
+		}
+		// Normalize only the in-memory copy. Never promote a savepoint on disk.
+		r.Pause, r.Savepoint = r.Savepoint, nil
+	} else if action == "recover" {
+		return r, fmt.Errorf("use resume for an idle pause")
 	}
 	cp := r.Pause
 	binding, err := campaignBinding(c.project, dir)
-	if err != nil || binding != cp.Binding || cp.NAT == "" || cp.Built < 1 || cp.Built > len(specs) ||
+	if err != nil || binding != cp.Binding || cp.NAT == "" || cp.Built < 0 || cp.Built > len(specs) ||
 		r.Setup != "PASS" || r.Teardown != "NOT RUN" || len(r.Rows) != len(specs) ||
 		r.Commit != strings.TrimSpace(string(c.commit)) || r.ManifestSHA256 != specs[0].ManifestSHA256 ||
 		r.CLIHash != c.cliHash || r.SidecarHash != c.sidecarHash || r.BuildConcurrency != c.concurrency {
@@ -167,11 +197,22 @@ func (c *sharedWorkloadProject) readPause(dir string, specs []workloadMatrixSpec
 // A blocked reset still needs the full live baseline check on resume.
 func validatePauseHistory(r campaignResult, specs []workloadMatrixSpec) error {
 	cp := r.Pause
-	if cp == nil || len(r.Rows) != len(specs) || cp.Served < 0 || cp.Served >= len(specs) || cp.Built < 1 || cp.Built > len(specs)-cp.Served {
+	if cp == nil || len(r.Rows) != len(specs) || cp.Served < 0 || cp.Served > len(specs) || cp.Built < 0 || cp.Built > len(specs)-cp.Served {
 		return fmt.Errorf("invalid retained row counts")
+	}
+	if cp.Built == 0 && cp.Reason != saveNetwork && cp.Reason != saveStage && cp.Reason != saveReset && cp.Reason != pauseResetSSO {
+		return fmt.Errorf("missing retained image")
 	}
 	valid := false
 	switch cp.Reason {
+	case saveNetwork:
+		valid = cp.Built == 0 && cp.Served == 0
+	case saveStage:
+		valid = cp.Served == 0 && cp.Built < len(specs)
+	case saveImages, saveVerified:
+		valid = cp.Served == 0 && cp.Built > 0
+	case saveReset:
+		valid = cp.Served > 0 && cp.Served+cp.Built == len(specs) && r.Builds == "PASS"
 	case pauseOperator:
 		valid = (r.Builds == "PASS" && cp.Built == len(specs)-cp.Served) ||
 			(r.Builds == "PAUSED" && cp.Served == 0 && cp.Built < len(specs))
@@ -202,7 +243,7 @@ func validatePauseHistory(r campaignResult, specs []workloadMatrixSpec) error {
 
 // Rebuild only the in-memory indexes. The original live plan and state remain authoritative.
 func (c *sharedWorkloadProject) restoreImages(p plan.Project, s state.Project, specs []workloadMatrixSpec, cp campaignPause) error {
-	if cp.Served < 0 || cp.Served >= len(specs) || cp.Built < 1 || cp.Built > len(specs)-cp.Served || len(p.Images) != cp.Built {
+	if cp.Served < 0 || cp.Served > len(specs) || cp.Built < 0 || cp.Built > len(specs)-cp.Served || len(p.Images) != cp.Built || len(specs) == 0 {
 		return fmt.Errorf("paused image count changed")
 	}
 	identities, err := concurrentImageIdentities(s, p.Images, true)
@@ -210,7 +251,14 @@ func (c *sharedWorkloadProject) restoreImages(p plan.Project, s state.Project, s
 		return err
 	}
 	// A completed row can have a distinct model whose weights remain in storage.
-	for _, spec := range specs[:cp.Served] {
+	staged := slices.Clone(specs[:cp.Served])
+	if cp.Reason == saveStage {
+		if cp.Built >= len(specs) || cp.Served != 0 {
+			return fmt.Errorf("invalid staged model boundary")
+		}
+		staged = append(staged, specs[cp.Built])
+	}
+	for _, spec := range staged {
 		pin := campaignPin(spec)
 		for _, m := range p.Models {
 			if m.Resolved != nil && m.Resolved.Source.HFRepoID()+":"+m.Resolved.Source.HFRevision() == pin {
@@ -257,6 +305,12 @@ func (c *sharedWorkloadProject) restoreImages(p plan.Project, s state.Project, s
 	}
 	b.nat = cp.NAT
 	c.baseline = b
+	if cp.Served == len(specs) {
+		if cp.CacheRepository == "" {
+			return fmt.Errorf("missing runtime cache identity after final reset")
+		}
+		c.cacheRepository, c.runtimeDigest = cp.CacheRepository, specs[0].RuntimeDigest
+	}
 	return nil
 }
 
@@ -268,10 +322,20 @@ func (c *sharedWorkloadProject) idleBaseline(p plan.Project, s state.Project) (c
 	return inspectCampaignBaseline(p, s, c.models, c.baseline)
 }
 
-func (c *sharedWorkloadProject) verifyIdleInventory(ctx context.Context) error {
+func (c *sharedWorkloadProject) checkReadAccess(ctx context.Context) error {
 	caller, err := c.query(ctx, "sts", "get-caller-identity", "--query", "[Account]")
-	if err != nil || len(caller) != 1 || caller[0] != c.project.AccountID {
+	if err != nil {
+		return err
+	}
+	if len(caller) != 1 || caller[0] != c.project.AccountID {
 		return fmt.Errorf("cannot verify retained AWS account")
+	}
+	return nil
+}
+
+func (c *sharedWorkloadProject) verifyIdleInventory(ctx context.Context) error {
+	if err := c.checkReadAccess(ctx); err != nil {
+		return err
 	}
 	instances, err := queryConcurrentServiceActiveProjectInstances(ctx, c.runner, c.scope)
 	if err != nil || instances != 0 {
@@ -299,11 +363,11 @@ func (c *sharedWorkloadProject) verifyIdleInventory(ctx context.Context) error {
 		}
 	}
 	images, err := c.query(ctx, "ec2", "describe-images", "--owners", "self", "--filters", tag, "--query", "Images[].ImageId")
-	if err != nil || len(images) == 0 || !c.matchArtifacts(images, false) {
+	if err != nil || !c.matchArtifacts(images, false) {
 		return fmt.Errorf("retained AMI inventory differs")
 	}
 	snapshots, err := c.query(ctx, "ec2", "describe-snapshots", "--owner-ids", "self", "--filters", tag, "--query", "Snapshots[].SnapshotId")
-	if err != nil || len(snapshots) == 0 || !c.matchArtifacts(snapshots, true) {
+	if err != nil || !c.matchArtifacts(snapshots, true) {
 		return fmt.Errorf("retained snapshot inventory differs")
 	}
 	for _, image := range c.ready {
@@ -315,7 +379,7 @@ func (c *sharedWorkloadProject) verifyIdleInventory(ctx context.Context) error {
 	return nil
 }
 
-func (c *sharedWorkloadProject) checkpoint(ctx context.Context, dir, reason string) (*campaignPause, error) {
+func (c *sharedWorkloadProject) localSavepoint(dir, reason string) (*campaignPause, error) {
 	before, err := campaignBinding(c.project, dir)
 	if err != nil {
 		return nil, err
@@ -327,17 +391,39 @@ func (c *sharedWorkloadProject) checkpoint(ctx context.Context, dir, reason stri
 	if _, err := c.idleBaseline(p, s); err != nil {
 		return nil, err
 	}
-	if len(c.ready) == 0 || c.baseline.nat == "" || c.generator != nil {
-		return nil, fmt.Errorf("campaign has no idle image checkpoint")
+	if c.baseline.nat == "" || c.generator != nil {
+		return nil, fmt.Errorf("missing settled network or generator still attached")
+	}
+	binding, err := campaignBinding(c.project, dir)
+	if err != nil || binding != before {
+		return nil, fmt.Errorf("campaign changed while saving progress")
+	}
+	cp := &campaignPause{At: time.Now().UTC(), Reason: reason, Built: len(c.ready), Binding: binding, NAT: c.baseline.nat, CacheRepository: c.cacheRepository}
+	for _, image := range c.ready {
+		if worker := image.identity.WorkerInstance; worker != "" {
+			if !workloadInstanceIDPattern.MatchString(worker) {
+				return nil, fmt.Errorf("invalid build worker identity")
+			}
+			cp.Workers = append(cp.Workers, worker)
+		}
+	}
+	slices.Sort(cp.Workers)
+	return cp, nil
+}
+
+func (c *sharedWorkloadProject) checkpoint(ctx context.Context, dir, reason string) (*campaignPause, error) {
+	cp, err := c.localSavepoint(dir, reason)
+	if err != nil {
+		return nil, err
 	}
 	if err := c.verifyIdleInventory(ctx); err != nil {
 		return nil, err
 	}
 	binding, err := campaignBinding(c.project, dir)
-	if err != nil || binding != before {
+	if err != nil || binding != cp.Binding {
 		return nil, fmt.Errorf("campaign project files changed during idle verification")
 	}
-	return &campaignPause{At: time.Now().UTC(), Reason: reason, Built: len(c.ready), Binding: binding, NAT: c.baseline.nat}, nil
+	return cp, nil
 }
 
 func sameSnapshotSet(a, b []string) bool {
@@ -350,18 +436,31 @@ func sameSnapshotSet(a, b []string) bool {
 	return slices.Equal(a, b)
 }
 
-func (c *sharedWorkloadProject) verifyResume(ctx context.Context) error {
-	if err := c.verifyBaseline(ctx); err != nil {
+func (c *sharedWorkloadProject) verifyResume(ctx context.Context, cp *campaignPause) error {
+	if err := c.verifyIdleInventory(ctx); err != nil {
 		return err
 	}
-	if err := c.verifyIdleInventory(ctx); err != nil {
+	if err := c.verifyBaseline(ctx); err != nil {
 		return err
 	}
 	if err := requireAppliedGVTQuota(ctx, c.runner, c.scope, c.ceiling); err != nil {
 		return err
 	}
-	if err := verifyWorkloadSidecar(ctx, c.runner, c.scope, c.repo, c.sidecarHash, c.h.t.TempDir()); err != nil {
-		return err
+	if len(cp.Workers) > 0 {
+		for _, id := range cp.Workers {
+			if !workloadInstanceIDPattern.MatchString(id) {
+				return fmt.Errorf("invalid saved worker identity")
+			}
+		}
+		states, err := c.query(ctx, "ec2", "describe-instances", "--filters", "Name=instance-id,Values="+strings.Join(cp.Workers, ","), "--query", "Reservations[].Instances[].State.Name")
+		if err != nil || slices.ContainsFunc(states, func(s string) bool { return s != "terminated" }) {
+			return fmt.Errorf("saved image workers may still be active")
+		}
+	}
+	if cp.Built > 0 || cp.Served > 0 {
+		if err := verifyWorkloadSidecar(ctx, c.runner, c.scope, c.repo, c.sidecarHash, c.h.t.TempDir()); err != nil {
+			return err
+		}
 	}
 	return nil
 }

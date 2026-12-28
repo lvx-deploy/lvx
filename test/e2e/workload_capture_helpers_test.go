@@ -110,6 +110,9 @@ func captureWorkloadEvidence(ctx context.Context, runner liveProcessRunner, scop
 	listArgs := []string{"logs", "describe-log-groups", "--log-group-name-prefix", prefix, "--query", "logGroups[].logGroupName", "--output", "json"}
 	listArgs = append(listArgs, base...)
 	listing, err := runner.Run(ctx, "aws", listArgs...)
+	if expiredAWSRead(err) {
+		return fmt.Errorf("list evidence logs: %w", errReadExpired)
+	}
 	var existing []string
 	if err != nil || json.Unmarshal(listing, &existing) != nil || existing == nil {
 		return fmt.Errorf("could not establish available private evidence log groups")
@@ -125,6 +128,9 @@ func captureWorkloadEvidence(ctx context.Context, runner liveProcessRunner, scop
 		args := []string{"logs", "filter-log-events", "--log-group-name", group, "--start-time", strconv.FormatInt(since.UnixMilli(), 10), "--max-items", "5000", "--output", "json"}
 		args = append(args, base...)
 		data, err := runner.Run(ctx, "aws", args...)
+		if expiredAWSRead(err) {
+			return fmt.Errorf("capture evidence logs: %w", errReadExpired)
+		}
 		if err != nil {
 			return fmt.Errorf("could not capture an existing private evidence log group")
 		}

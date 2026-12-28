@@ -144,7 +144,8 @@ owns the project, budget and final teardown. [Run to completion](test/qualificat
 by default with a finite budget and independent cleanup reserve. Only configure a work deadline
 when the maintainer specifies one. Never shorten it to match a forecast or credential expiry.
 Use [operator controls](test/qualification/runbook.md#control-an-active-run) for an authorized
-abort or pause. Verify teardown or a durable idle checkpoint before reporting the outcome.
+abort or pause. Distinguish a verified pause from a [savepoint awaiting verification](test/qualification/runbook.md#recover-a-completed-step).
+Only hold unverified resources with separate approval. Verify teardown or report continuing charges.
 Confirm build concurrency and
 CPU staging. Use one deploy per build batch. Test services sequentially
 after all image workers terminate. Stop if setup, staging or a build fails, or a row cannot
