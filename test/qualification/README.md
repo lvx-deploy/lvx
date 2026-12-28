@@ -14,7 +14,9 @@ For qualification results, choose the summary that matches your question.
   during G6 measurement. The [Ohio G6 retry](results/vllm-0.36.0.md#ohio-g6-retry) lost AWS access
   before service testing. Cleanup passed after sign-in. The
   [next Ohio run](results/vllm-0.36.0.md#ohio-g6-completion) passed all 12 G6 checks and teardown.
-  Five configurations remain before promotion review.
+  The [Ohio Qwen 4B and Ministral campaign](results/vllm-0.36.0.md#ohio-qwen-4b-and-ministral) built
+  both images. A runner error blocked Qwen overlap before Ministral service testing. Final teardown
+  passed. Five configurations remain before promotion review.
 - [vLLM 0.34.0 results](results/vllm-0.34.0.md) cover tested workloads, configurations, and
   measurements.
 - [Feature coverage](results/feature-coverage.md) covers operational checks, known limitations, and
