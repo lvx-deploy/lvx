@@ -1,11 +1,13 @@
 # vLLM 0.36.0 qualification
 
 **December 28, 2026 · Full qualification recommended.** Promotion decision **PENDING**. AWS
-qualification **BLOCKED**. The [T4 regression](#aws-t4-regression) passed. The
+qualification **INCOMPLETE**. The [T4 regression](#aws-t4-regression) passed. The
 [first G5/G6 pilot](#aws-g5-and-g6-pilot) built both images but stopped at the project audit.
 [EC2 capacity blocked the retry](#g5-and-g6-capacity-retry). In [Ohio](#ohio-g5-and-g6-pilot), G5
 passed. G6 reached the work deadline during measurement. The [G6 retry](#ohio-g6-retry) lost AWS
-access before service testing. Cleanup passed after sign-in. Six configurations remain incomplete.
+access before service testing. Cleanup passed after sign-in. The
+[next Ohio run](#ohio-g6-completion) passed G6, including measurement, two-instance overlap and
+cleanup. Three of eight configurations have passed across the recorded revisions.
 
 The recommended default remains `vllm@v0.34.0`. Two stable releases have shipped since that default.
 [The 0.36.0 review](https://github.com/lvx-deploy/lvx/issues/8) includes changes from
@@ -261,6 +263,56 @@ independent checks passed. Two stale tags referred to an absent snapshot and del
 live resources were found. The private evidence scan flagged no credentials or inference payloads.
 This confirmed cleanup only. The G6 service remains untested on this revision.
 
+### Ohio G6 completion
+
+**December 28, 2026 · PASS.** Candidate `d0e01a2a46bfd9e69d8b58a209a6391053555a1c` passed all 12
+checks for `general-g6`. The frozen build, vet and offline suite passed. This run used the
+[tracked manifest](../../e2e/testdata/qualification/campaigns/vllm-0.36.0.json) and the same vLLM
+0.36.0 digest and Qwen3.5-9B revision as the [Ohio pilot](#ohio-g5-and-g6-pilot). Both build and
+service used `g6.2xlarge`. The service used BF16, an 8,192-token context and 128 sequences. The
+[T4 regression](#aws-t4-regression) covers worker recovery on its original revision. Maintainer
+review and promotion remain **PENDING**.
+
+- CLI SHA-256 was `ed22d889ae4b62819d655e28462806b3518474250a36eb04efb93f21e63b8c68`.
+- Linux AMD64 `lvx-auth` SHA-256 was
+  `4713429532d2887a0472717434bc9f1379804fdcec666e8dc42ccfa9eeb584f0`.
+- One new project used all three zones in `us-east-2`. The limits allowed one build worker, two GPUs
+  and 16 G/VT vCPUs during overlap, and one `c6i.large` load generator. The temporary public HTTP
+  endpoint used a disposable key and synthetic traffic.
+- The $50 estimated ceiling included $10 and two hours for cleanup. The runner used a $15 fixed
+  estimate and $3.50 per active hour with no separate work deadline. Actual charges are unknown.
+
+**Setup and image.** Networking took 4m 16s. The single GPU worker staged the weights and built the
+image in 90m 04s. Verification took 7m 04s and confirmed the sidecar hash, worker termination and
+shared project state. The SDK used the same profile's AWS CLI role credentials through a run-local
+credential process. Access continued after the SSO access token expired. The runner recorded
+checkpoints after networking, image readiness, image verification and the final service reset. This
+run did not exercise recovery from an interrupted session or a separate shared staging step.
+
+**Service.** Deployment and resume took 35m 50s. Authenticated chat and streaming, usage and
+operational privacy, CUDA startup, BF16 execution, context limits, settled no-op, reasoning and
+text-only media rejection without fetching passed. Two-instance overlap passed in 46m 11s. The
+runner restored AZ rebalancing. The 13m 02s reset removed the service and its image and verified the
+remaining shared project. The whole row took 106m 41s.
+
+**Measurement.** The Ohio generator used Transformers 5.22.0 with the pinned model tokenizer. The
+measurement took 9m 52s. Each cell had five warmups and 30 measured requests. All 150 measured
+requests succeeded and ended before the 256-token output limit. Latency excludes cold startup.
+
+| Input tokens | Concurrency | Output tokens | Output tokens/s | Median latency (ms) | p95 latency (ms) |
+| ------------ | ----------- | ------------- | --------------- | ------------------- | ---------------- |
+| 510          | 1           | 21–95         | 15.1            | 3,327               | 4,647            |
+| 509–510      | 4           | 21–119        | 48.7            | 4,341               | 6,895            |
+| 509–510      | 8           | 25–90         | 78.4            | 4,465               | 6,543            |
+| 4,096–4,097  | 1           | 26–93         | 11.7            | 4,788               | 6,811            |
+| 4,096–4,097  | 4           | 26–110        | 27.2            | 8,676               | 13,821           |
+
+**Final teardown PASS.** The project cascade and absence checks took 2m 05s. Project audit, scoped
+discovery and all 41 independent inventory checks passed. Six residual tags referred to four
+terminated or absent instances, an absent snapshot and a deleted NAT gateway. No live project
+resources remained. No manual removal was needed. The private evidence scan flagged no credentials
+or inference payloads.
+
 ## Remaining qualification
 
 [0.35.0](https://github.com/vllm-project/vllm/releases/tag/v0.35.0) changed the Python and CUDA
@@ -274,14 +326,12 @@ sequences for both 9B comparisons. The [0.34.0 automatic L4 fix](vllm-0.34.0.md#
 evidence for automatic use on 0.36.0.
 
 We recommend [all eight rows](../policy.md#runtime-promotions) because the shared Python and CUDA
-changes affect every family. Keep the original T4 and G5 passes on their recorded revisions. The
-only change under `internal/` since the T4 run adds G6 to the offline instance stub. The harness
-changes since the Ohio run affect scheduling, recovery and controls. The runtime, model pins,
-production deployment code and required checks are unchanged.
+changes affect every family. Keep the T4, G5 and G6 passes on their recorded revisions. The only
+change under `internal/` since the T4 run adds G6 to the offline instance stub. The harness changes
+since the Ohio run affect scheduling, recovery and controls. The runtime, model pins, production
+deployment code and required checks are unchanged.
 
-Next, rerun only `general-g6` in a fresh project. Use the approved spending ceiling and cleanup
-reserve. Verify access and plan for SSO renewal independently. Require complete measurement,
-two-instance overlap, reset and teardown. Then test native FP8 on L40S and the compact Qwen
-checkpoint, Ministral, Llama and Gemma for model loading, tokenizer and template differences.
-Confirm gated access before the Llama row. Stop on any unresolved failure or cleanup gap. Obtain
-separate approval for further AWS work and for any later promotion.
+Five rows remain. Test native FP8 on L40S (`large`) and the compact Qwen checkpoint (`compact`),
+Ministral (`mistral`), Llama (`llama`) and Gemma (`gemma`) for model loading, tokenizer and template
+differences. Confirm gated access before the Llama row. Stop on any unresolved failure or cleanup
+gap. Obtain separate approval for further AWS work and for any later promotion.
