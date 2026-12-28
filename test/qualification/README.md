@@ -22,6 +22,8 @@ To plan or run live checks, use the [qualification policy](policy.md) and [runbo
 
 For the live plan, state, test progress and logs, [find the private project workspace](runbook.md#find-a-qualification-project).
 
+If a shared campaign paused, [resume or clean up its retained project](runbook.md#pause-or-resume-a-shared-campaign).
+
 After each run, update the runtime version summary or the shared feature summary. Use the
 [template](result-template.md) and follow the [retention policy](policy.md#results-and-retention).
 Full reports stay in [private evidence storage](runbook.md#original-evidence).

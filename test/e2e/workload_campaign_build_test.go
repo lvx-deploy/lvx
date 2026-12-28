@@ -107,7 +107,11 @@ func (c *sharedWorkloadProject) build(ctx context.Context, rows []workloadMatrix
 		cancel()
 		if err != nil || captureErr != nil {
 			c.h.t.Logf("Build batch stopped. Check the private checkpoint at %s.", filepath.Join(dir, "001"))
-			return errors.Join(err, captureErr)
+			if captureErr != nil {
+				// Missing evidence always forces cleanup, even on an audit failure.
+				return fmt.Errorf("build batch (%v): %w", err, captureErr)
+			}
+			return err
 		}
 		rows = rows[len(batch):]
 	}
@@ -215,7 +219,11 @@ func (c *sharedWorkloadProject) buildBatch(ctx context.Context, batch []workload
 		}
 		c.ready[id.ImageID] = campaignImage{batch[i].Row.ID, images[i], id}
 	}
-	return c.verifyBaseline(ctx)
+	err = c.verifyBaseline(ctx)
+	if errors.Is(err, errRecordedAudit) {
+		return errors.Join(errBuildAudit, err)
+	}
+	return err
 }
 
 // A retained image is allowed only when both the plan and observed artifacts

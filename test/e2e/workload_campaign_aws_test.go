@@ -32,7 +32,7 @@ import (
 	"lvx-deploy/internal/types/state"
 )
 
-// TestWorkloadCampaignAWS owns one explicitly acknowledged, newly bootstrapped
+// TestWorkloadCampaignAWS owns one explicitly acknowledged, fresh or paused
 // project. Never invoke the isolated scenario as a subtest: it owns teardown.
 func TestWorkloadCampaignAWS(t *testing.T) {
 	skipUnlessLiveAWS(t)
@@ -50,11 +50,20 @@ func TestWorkloadCampaignAWS(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := validateCampaignEvidence(root, dir); err != nil {
+	action, retain := os.Getenv(envCampaignAction), os.Getenv(envCampaignRetain)
+	if err := campaignControls(action, retain); err != nil {
 		t.Fatal(err)
 	}
 	project := requireAWSProject(t)
 	if err := validateLiveWorkspace(root, project.Dir, project.ProjectID, project.Name); err != nil {
+		t.Fatal(err)
+	}
+	lock, err := lockCampaignProject(project.Dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer lock.Close()
+	if err := validateCampaignDirectory(root, dir, action == ""); err != nil {
 		t.Fatal(err)
 	}
 	runner := execLiveProcessRunner{}
@@ -88,8 +97,10 @@ func TestWorkloadCampaignAWS(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := validateCampaignStart(p, s); err != nil {
-		t.Fatal(err)
+	if action == "" {
+		if err := validateCampaignStart(p, s); err != nil {
+			t.Fatal(err)
+		}
 	}
 	for _, spec := range specs {
 		cfg, err := loadLiveScenarioPreflightConfig(root, func(key string) string {
@@ -114,18 +125,58 @@ func TestWorkloadCampaignAWS(t *testing.T) {
 	}
 	c.base = c.configs[specs[0].Row.ID]
 	c.base.MaxGPUInstances, c.base.MaxGVTvCPUs = 0, 0
-	// Do not arm a destructive cleanup until the actual account, candidate and
-	// empty project have been checked. Operator retains bootstrap on refusal.
-	if err := c.preflight(t.Context(), c.base); err != nil {
+	// Verify ownership before arming cleanup. A rejected continuation must
+	// leave the paused checkpoint intact, including when credentials expired.
+	handoff, cancel := context.WithDeadline(t.Context(), budget.WorkDeadline)
+	defer cancel()
+	var previous *campaignResult
+	if action != "" {
+		prior, err := c.readPause(dir, specs)
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Setenv(EnvE2EAWSWorkloadEvidence, c.dir)
+		t.Logf("Continuation evidence %s", c.dir)
+		if err := c.restoreImages(p, s, specs, *prior.Pause); err != nil {
+			t.Fatal(err)
+		}
+		if action == "resume" {
+			started := time.Now()
+			if err := c.verifyResume(handoff); err != nil {
+				t.Fatalf("Resume refused. Project remains paused and billable. %v", err)
+			}
+			prior.Phases = append(prior.Phases, campaignPhase{Name: "retained build verification", Status: "PASS", ElapsedMS: time.Since(started).Milliseconds()})
+		}
+		previous = &prior
+	}
+	if action != "resume" {
+		if err := c.preflight(handoff, c.base); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if previous != nil {
+		binding, err := campaignBinding(project, dir)
+		if err != nil || binding != previous.Pause.Binding {
+			t.Fatal("paused project changed during preflight")
+		}
+	}
+	if err := budget.check(time.Now()); err != nil {
 		t.Fatal(err)
 	}
 	t.Logf("campaign source=%s CLI sha256=%s sidecar sha256=%s manifest=%s", strings.TrimSpace(string(commit)), cliHash, sidecar, specs[0].ManifestSHA256)
-	err = executeCampaign(t.Context(), strings.TrimSpace(string(commit)), specs, budget, campaignActions{
+	actions := campaignActions{
+		previous: previous, cleanupOnly: action == "cleanup", pauseAfterBuilds: retain == "after-builds",
 		setup: c.setup, build: c.build, row: c.row, teardown: c.teardown, save: func(r campaignResult) error {
 			r.BuildConcurrency, r.CLIHash, r.SidecarHash = c.concurrency, cliHash, sidecar
 			return r.save(dir)
 		},
-	})
+	}
+	if retain != "" {
+		actions.checkpoint = func(ctx context.Context, reason string) (*campaignPause, error) {
+			return c.checkpoint(ctx, dir, reason)
+		}
+	}
+	err = executeCampaign(t.Context(), strings.TrimSpace(string(commit)), specs, budget, actions)
 	if err != nil {
 		t.Fatal(err)
 	}

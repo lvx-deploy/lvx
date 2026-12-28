@@ -1,0 +1,299 @@
+// Copyright 2026 Lucas Verdante
+//
+// Licensed under the Apache License, Version 2.0 (the "License");
+// you may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
+//
+//     http://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
+
+package e2e
+
+import (
+	"context"
+	"crypto/sha256"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"os"
+	"path/filepath"
+	"slices"
+	"strings"
+	"syscall"
+	"time"
+
+	"lvx-deploy/internal/defaults"
+	"lvx-deploy/internal/deploy/providers/aws/pullthrough"
+	awstags "lvx-deploy/internal/deploy/providers/aws/tags"
+	"lvx-deploy/internal/types/common"
+	"lvx-deploy/internal/types/plan"
+	"lvx-deploy/internal/types/state"
+)
+
+const (
+	envCampaignAction = "LVX_E2E_AWS_CAMPAIGN_ACTION"
+	envCampaignRetain = "LVX_E2E_AWS_CAMPAIGN_RETAIN"
+)
+
+var (
+	errCampaignPaused = errors.New("PAUSED: project retained without a timer, AWS charges continue. Explicitly resume or clean up this workspace")
+	errRecordedAudit  = errors.New("shared audit diagnostic saved")
+	errBuildAudit     = errors.New("post-build audit blocked")
+)
+
+func campaignControls(action, retain string) error {
+	if action != "" && action != "resume" && action != "cleanup" {
+		return fmt.Errorf("expected campaign action resume, cleanup or unset")
+	}
+	if retain != "" && (action == "cleanup" || (retain != "on-audit-failure" && retain != "after-builds")) {
+		return fmt.Errorf("expected explicit retention on-audit-failure or after-builds, unset for cleanup")
+	}
+	return nil
+}
+
+// An advisory lock lasts for the entire invocation, including the ownership checks.
+// Lock the real project so a different evidence path cannot bypass the lock.
+func lockCampaignProject(dir string) (*os.File, error) {
+	f, err := os.Open(dir)
+	if err != nil {
+		return nil, err
+	}
+	if syscall.Flock(int(f.Fd()), syscall.LOCK_EX|syscall.LOCK_NB) != nil {
+		f.Close()
+		return nil, fmt.Errorf("cannot exclusively lock the qualification project")
+	}
+	return f, nil
+}
+
+// Keep the resume token inside the atomically replaced campaign result.
+// No local profiles, credentials, environment dumps or serialized projects.
+type campaignPause struct {
+	Reason       string
+	At           time.Time
+	Built        int
+	Binding, NAT string
+	Budget       workloadBudget
+}
+
+func campaignBinding(project liveAWSProject, dir string) (string, error) {
+	h := sha256.New()
+	if err := json.NewEncoder(h).Encode([]string{project.Dir, dir, project.ProjectID, project.Name, project.AccountID, project.Region, project.Profile}); err != nil {
+		return "", err
+	}
+	for _, name := range []string{defaults.PlanFileName, defaults.StateFileName} {
+		path := filepath.Join(project.Dir, name)
+		info, err := os.Lstat(path)
+		if err != nil || !info.Mode().IsRegular() {
+			return "", fmt.Errorf("expected regular project files")
+		}
+		data, err := os.ReadFile(path)
+		if err != nil {
+			return "", err
+		}
+		sum := sha256.Sum256(data)
+		h.Write(sum[:])
+	}
+	return fmt.Sprintf("%x", h.Sum(nil)), nil
+}
+
+func (c *sharedWorkloadProject) readPause(dir string, specs []workloadMatrixSpec) (campaignResult, error) {
+	var r campaignResult
+	path := filepath.Join(dir, "campaign.json")
+	info, err := os.Lstat(path)
+	if err != nil || !info.Mode().IsRegular() || info.Mode().Perm()&0077 != 0 || info.Size() > 1<<20 {
+		return r, fmt.Errorf("missing or unsafe private campaign checkpoint")
+	}
+	data, err := os.ReadFile(path)
+	if err != nil || json.Unmarshal(data, &r) != nil || r.Pause == nil {
+		return r, fmt.Errorf("campaign has no paused checkpoint")
+	}
+	cp := r.Pause
+	binding, err := campaignBinding(c.project, dir)
+	if err != nil || binding != cp.Binding || cp.NAT == "" || cp.Built < 1 || cp.Built > len(specs) ||
+		r.Setup != "PASS" || r.Teardown != "NOT RUN" || len(r.Rows) != len(specs) ||
+		r.Commit != strings.TrimSpace(string(c.commit)) || r.ManifestSHA256 != specs[0].ManifestSHA256 ||
+		r.CLIHash != c.cliHash || r.SidecarHash != c.sidecarHash || r.BuildConcurrency != c.concurrency {
+		return r, fmt.Errorf("paused candidate, project or build settings changed")
+	}
+	if !(cp.Reason == "builds complete" && cp.Built == len(specs) && r.Builds == "PASS" || cp.Reason == "audit failed" && r.Builds == "FAIL") {
+		return r, fmt.Errorf("invalid campaign pause point")
+	}
+	if cp.At.IsZero() || !c.budget.Started.After(cp.At) {
+		return r, fmt.Errorf("a new approved work window after the pause is required")
+	}
+	for i, s := range specs {
+		if r.Rows[i].ID != s.Row.ID || r.Rows[i].Status != "NOT RUN" {
+			return r, fmt.Errorf("campaign order or service history changed")
+		}
+	}
+	// Keep every failed recheck and the original result, even across repeated resumes.
+	attempt, err := os.MkdirTemp(dir, "continuation-")
+	if err != nil {
+		return r, err
+	}
+	if err := os.WriteFile(filepath.Join(attempt, "prior-campaign.json"), data, 0600); err != nil {
+		return r, err
+	}
+	c.dir = attempt
+	r.PreviousAttempt = filepath.Base(attempt)
+	return r, nil
+}
+
+// Rebuild only the in-memory indexes. The original live plan and state remain authoritative.
+func (c *sharedWorkloadProject) restoreImages(p plan.Project, s state.Project, specs []workloadMatrixSpec, cp campaignPause) error {
+	if cp.Built < 1 || cp.Built > len(specs) || len(p.Images) != cp.Built {
+		return fmt.Errorf("paused image count changed")
+	}
+	identities, err := concurrentImageIdentities(s, p.Images, true)
+	if err != nil {
+		return err
+	}
+	for _, spec := range specs[:cp.Built] {
+		found := false
+		for i, img := range p.Images {
+			if img.Name != "qual-"+spec.Row.ID {
+				continue
+			}
+			id := identities[i]
+			if found || img.ID == "" || img.OnDeploy != "" || id.AMI == "" || len(id.SnapshotIDs) == 0 || img.ModelID == "" || img.Resolved == nil {
+				return fmt.Errorf("invalid paused image identity")
+			}
+			found = true
+			// Reuse the complete pin checks on a copy without scheduling a create.
+			candidate := img
+			candidate.OnDeploy = common.ActionCreate
+			if err := validateWorkloadImage(spec, candidate); err != nil {
+				return err
+			}
+			pin := campaignPin(spec)
+			if previous := c.models[pin]; previous != "" && previous != img.ModelID {
+				return fmt.Errorf("paused model changed")
+			}
+			c.models[pin] = img.ModelID
+			c.ready[img.ID] = campaignImage{spec.Row.ID, img, id}
+			c.cacheRepository = pullthrough.ECRRepositoryFromUpstream(c.project.ProjectID, img.Resolved.Runtime.UpstreamImageRef)
+			c.runtimeDigest = spec.RuntimeDigest
+		}
+		if !found {
+			return fmt.Errorf("missing paused row %s", spec.Row.ID)
+		}
+	}
+	b, err := c.idleBaseline(p, s)
+	if err != nil {
+		return err
+	}
+	b.nat = cp.NAT
+	c.baseline = b
+	return nil
+}
+
+func (c *sharedWorkloadProject) idleBaseline(p plan.Project, s state.Project) (campaignBaseline, error) {
+	if err := c.verifyImages(p, s); err != nil {
+		return campaignBaseline{}, err
+	}
+	p.Images, s.Images = nil, nil
+	return inspectCampaignBaseline(p, s, c.models, c.baseline)
+}
+
+func (c *sharedWorkloadProject) verifyIdleInventory(ctx context.Context) error {
+	caller, err := c.query(ctx, "sts", "get-caller-identity", "--query", "[Account]")
+	if err != nil || len(caller) != 1 || caller[0] != c.project.AccountID {
+		return fmt.Errorf("cannot verify retained AWS account")
+	}
+	instances, err := queryConcurrentServiceActiveProjectInstances(ctx, c.runner, c.scope)
+	if err != nil || instances != 0 {
+		return fmt.Errorf("cannot prove all project workers and services are gone")
+	}
+	resources, err := queryLiveProjectTagInventory(ctx, c.runner, c.scope)
+	if err != nil {
+		return fmt.Errorf("cannot verify project resource tags")
+	}
+	for _, resource := range resources {
+		switch resource.Component {
+		case "service", "endpoint", "key":
+			return fmt.Errorf("unexpected serving resources in idle project")
+		}
+	}
+	tag := "Name=tag:" + awstags.KeyProjectID + ",Values=" + c.scope.ProjectID
+	for _, args := range [][]string{
+		{"ec2", "describe-volumes", "--filters", tag, "--query", "Volumes[].VolumeId"},
+		{"ec2", "describe-launch-templates", "--filters", tag, "--query", "LaunchTemplates[].LaunchTemplateId"},
+		{"autoscaling", "describe-auto-scaling-groups", "--filters", tag, "--query", "AutoScalingGroups[].AutoScalingGroupName"},
+	} {
+		items, err := c.query(ctx, args...)
+		if err != nil || len(items) > 0 {
+			return fmt.Errorf("cannot verify idle inventory with %s", args[1])
+		}
+	}
+	images, err := c.query(ctx, "ec2", "describe-images", "--owners", "self", "--filters", tag, "--query", "Images[].ImageId")
+	if err != nil || len(images) == 0 || !c.matchArtifacts(images, false) {
+		return fmt.Errorf("retained AMI inventory differs")
+	}
+	snapshots, err := c.query(ctx, "ec2", "describe-snapshots", "--owner-ids", "self", "--filters", tag, "--query", "Snapshots[].SnapshotId")
+	if err != nil || len(snapshots) == 0 || !c.matchArtifacts(snapshots, true) {
+		return fmt.Errorf("retained snapshot inventory differs")
+	}
+	for _, image := range c.ready {
+		roots, err := c.query(ctx, "ec2", "describe-images", "--owners", "self", "--filters", tag, "Name=image-id,Values="+image.identity.AMI, "Name=state,Values=available", "--query", "Images[].BlockDeviceMappings[].Ebs.SnapshotId")
+		if err != nil || !sameSnapshotSet(roots, image.identity.SnapshotIDs) {
+			return fmt.Errorf("retained AMI unavailable or backing snapshots changed")
+		}
+	}
+	return nil
+}
+
+func (c *sharedWorkloadProject) checkpoint(ctx context.Context, dir, reason string) (*campaignPause, error) {
+	before, err := campaignBinding(c.project, dir)
+	if err != nil {
+		return nil, err
+	}
+	p, s, err := c.read()
+	if err != nil {
+		return nil, err
+	}
+	if _, err := c.idleBaseline(p, s); err != nil {
+		return nil, err
+	}
+	if len(c.ready) == 0 || c.baseline.nat == "" || c.generator != nil {
+		return nil, fmt.Errorf("campaign not at a build boundary")
+	}
+	if err := c.verifyIdleInventory(ctx); err != nil {
+		return nil, err
+	}
+	binding, err := campaignBinding(c.project, dir)
+	if err != nil || binding != before {
+		return nil, fmt.Errorf("campaign project files changed during idle verification")
+	}
+	return &campaignPause{At: time.Now().UTC(), Reason: reason, Built: len(c.ready), Binding: binding, NAT: c.baseline.nat, Budget: c.budget}, nil
+}
+
+func sameSnapshotSet(a, b []string) bool {
+	if len(a) == 0 {
+		return false
+	}
+	a, b = slices.Clone(a), slices.Clone(b)
+	slices.Sort(a)
+	slices.Sort(b)
+	return slices.Equal(a, b)
+}
+
+func (c *sharedWorkloadProject) verifyResume(ctx context.Context) error {
+	if err := c.verifyBaseline(ctx); err != nil {
+		return err
+	}
+	if err := c.verifyIdleInventory(ctx); err != nil {
+		return err
+	}
+	if err := requireAppliedGVTQuota(ctx, c.runner, c.scope, c.ceiling); err != nil {
+		return err
+	}
+	if err := verifyWorkloadSidecar(ctx, c.runner, c.scope, c.repo, c.sidecarHash, c.h.t.TempDir()); err != nil {
+		return err
+	}
+	return nil
+}

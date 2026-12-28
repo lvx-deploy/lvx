@@ -17,6 +17,7 @@ package e2e
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -31,6 +32,10 @@ import (
 const EnvE2EAWSWorkloadEvidence = "LVX_E2E_AWS_WORKLOAD_EVIDENCE_DIR"
 
 func validateWorkloadEvidenceDirectory(dir string) error {
+	return validatePrivateEvidence(dir, true)
+}
+
+func validatePrivateEvidence(dir string, empty bool) error {
 	if !filepath.IsAbs(dir) {
 		return fmt.Errorf("workload evidence directory must be an absolute private directory")
 	}
@@ -43,7 +48,7 @@ func validateWorkloadEvidenceDirectory(dir string) error {
 		return fmt.Errorf("workload evidence directory must be owned by the current user")
 	}
 	entries, err := os.ReadDir(dir)
-	if err != nil || len(entries) != 0 {
+	if err != nil || (empty && len(entries) != 0) {
 		return fmt.Errorf("workload evidence directory must start empty")
 	}
 	return nil
@@ -148,6 +153,9 @@ func checkWorkloadAudit(phase string, result *CmdResult) error {
 	err := fmt.Errorf("%s audit: %s (exit %d)", phase, reason, result.ExitCode)
 	if !writeWorkloadCommandDiagnostic(phase+"-audit.txt", fmt.Sprintf("exit=%d\n%s", result.ExitCode, result.Output)) {
 		return fmt.Errorf("%w, private diagnostic unavailable", err)
+	}
+	if phase == "shared" {
+		return errors.Join(errRecordedAudit, err)
 	}
 	return err
 }

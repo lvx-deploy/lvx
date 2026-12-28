@@ -47,7 +47,7 @@ as a read-only review.
 ## Live work and decisions
 
 Use the private workspace procedure in test/qualification/runbook.md#find-a-qualification-project
-for each campaign or isolated row. Share the local workspace path with the maintainer at setup
+for each fresh campaign or isolated row. Share the local workspace path with the maintainer at setup
 and on exit, including failures. Keep runner output in logs/runner.log, and use the real project
 directory in the frozen checkout for preflight. Preserve earlier attempts.
 
@@ -60,6 +60,12 @@ ordered row IDs, build concurrency, CPU staging, peak limits, spending ceiling, 
 and cleanup reserve. Run one campaign. Let it batch image builds within the approved capacity.
 Wait for all builds and worker termination before sequential service tests. Review batch and
 service timings separately. Preserve isolated mode for independent reruns.
+
+Default to automatic teardown. Follow test/qualification/runbook.md#pause-or-resume-a-shared-campaign
+only with separate approval for ongoing idle charges without a timer. Report a paused project's
+location, retained resources, ongoing cost and cleanup owner. Never start an independent teardown
+on a deliberate pause. Resume or clean up only the original paused workspace under fresh approval.
+A nonzero result alone does not establish a pause. Check the durable campaign record.
 
 A setup, staging or build failure blocks the group. Continue after an isolated assertion failure
 only when the runner verifies the reset. Stop on lost access, unsafe failures, exhausted limits or

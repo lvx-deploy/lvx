@@ -106,7 +106,11 @@ func localCampaignAssertion(name string) bool {
 }
 
 func validateCampaignEvidence(root, dir string) error {
-	if err := validateWorkloadEvidenceDirectory(dir); err != nil {
+	return validateCampaignDirectory(root, dir, true)
+}
+
+func validateCampaignDirectory(root, dir string, empty bool) error {
+	if err := validatePrivateEvidence(dir, empty); err != nil {
 		return err
 	}
 	// The disposable project also lives under this checkout. Resolve parent
@@ -136,6 +140,9 @@ type campaignPhase struct {
 type measureBuildPhase func(string, []string, func() error) error
 
 type campaignResult struct {
+	Pause           *campaignPause `json:",omitempty"`
+	PreviousAttempt string         `json:",omitempty"`
+
 	Builds                 string
 	BuildConcurrency       int
 	CLIHash, SidecarHash   string
@@ -152,20 +159,29 @@ func (r campaignResult) save(dir string) error {
 		return err
 	}
 	path := filepath.Join(dir, "campaign.json")
-	if err := os.WriteFile(path+".tmp", data, 0600); err != nil {
+	f, err := os.CreateTemp(dir, ".campaign-*")
+	if err != nil {
 		return err
 	}
-	return os.Rename(path+".tmp", path)
+	defer os.Remove(f.Name())
+	_, err = f.Write(data)
+	if err = errors.Join(err, f.Sync(), f.Close()); err != nil {
+		return err
+	}
+	return os.Rename(f.Name(), path)
 }
 
 // A shared failure or an uncertain reset stops the batch. An isolated
 // assertion failure stays failed even if later workloads succeed.
 type campaignActions struct {
-	setup    func(context.Context) error
-	build    func(context.Context, []workloadMatrixSpec, measureBuildPhase) error
-	row      func(context.Context, workloadMatrixSpec) (string, error)
-	teardown func(context.Context) error
-	save     func(campaignResult) error
+	previous                      *campaignResult
+	cleanupOnly, pauseAfterBuilds bool
+	checkpoint                    func(context.Context, string) (*campaignPause, error)
+	setup                         func(context.Context) error
+	build                         func(context.Context, []workloadMatrixSpec, measureBuildPhase) error
+	row                           func(context.Context, workloadMatrixSpec) (string, error)
+	teardown                      func(context.Context) error
+	save                          func(campaignResult) error
 }
 
 func executeCampaign(ctx context.Context, commit string, specs []workloadMatrixSpec, budget workloadBudget, a campaignActions) (err error) {
@@ -178,7 +194,28 @@ func executeCampaign(ctx context.Context, commit string, specs []workloadMatrixS
 	}
 	work, cancel := context.WithDeadline(ctx, budget.WorkDeadline)
 	defer cancel()
+	built := 0
+	if a.previous != nil {
+		if e := errors.Join(work.Err(), budget.check(time.Now())); e != nil {
+			return e
+		}
+		result = *a.previous
+		if result.Pause == nil || result.Pause.Built < 1 || result.Pause.Built > len(specs) || len(result.Rows) != len(specs) {
+			return fmt.Errorf("invalid campaign checkpoint")
+		}
+		built = result.Pause.Built
+		result.Pause = nil
+		// Claim the checkpoint before any mutation. A failed claim leaves it available.
+		if e := a.save(result); e != nil {
+			return e
+		}
+	} else if a.cleanupOnly {
+		return fmt.Errorf("cleanup requires a paused campaign")
+	}
 	defer func() {
+		if result.Pause != nil {
+			return
+		}
 		// One independent reserve, even when the work context has expired.
 		limit := specs[0].CleanupTimeout
 		end := time.Now().Add(limit)
@@ -199,22 +236,45 @@ func executeCampaign(ctx context.Context, commit string, specs []workloadMatrixS
 		err = errors.Join(err, teardownErr, a.save(result))
 	}()
 	gate := func() error { return errors.Join(work.Err(), budget.check(time.Now())) }
-	result.Setup = "IN PROGRESS"
-	if e := a.save(result); e != nil {
-		return e
+	if a.cleanupOnly {
+		return nil
 	}
-	if e := gate(); e != nil {
-		result.Setup = "BLOCKED"
-		return e
+	if a.previous == nil {
+		result.Setup = "IN PROGRESS"
+		if e := a.save(result); e != nil {
+			return e
+		}
+		if e := gate(); e != nil {
+			result.Setup = "BLOCKED"
+			return e
+		}
+		start := time.Now()
+		setupErr := a.setup(work)
+		result.SetupMS = time.Since(start).Milliseconds()
+		if setupErr != nil {
+			result.Setup = "BLOCKED"
+			return setupErr
+		}
+		result.Setup = "PASS"
 	}
-	start := time.Now()
-	setupErr := a.setup(work)
-	result.SetupMS = time.Since(start).Milliseconds()
-	if setupErr != nil {
-		result.Setup = "BLOCKED"
-		return setupErr
+	pause := func(reason string, cause error) error {
+		if e := gate(); e != nil {
+			return errors.Join(cause, e)
+		}
+		cp, e := a.checkpoint(work, reason)
+		if e != nil || cp == nil {
+			return errors.Join(cause, e, fmt.Errorf("cannot verify idle campaign for retention"))
+		}
+		if e := gate(); e != nil {
+			return errors.Join(cause, e)
+		}
+		result.Pause = cp
+		if e := a.save(result); e != nil {
+			result.Pause = nil
+			return errors.Join(cause, e)
+		}
+		return errors.Join(cause, errCampaignPaused)
 	}
-	result.Setup = "PASS"
 	measure := func(name string, ids []string, fn func() error) error {
 		if e := gate(); e != nil {
 			return e
@@ -231,7 +291,10 @@ func executeCampaign(ctx context.Context, commit string, specs []workloadMatrixS
 		if e != nil {
 			phase.Status = "FAIL"
 		}
-		return errors.Join(e, a.save(result))
+		if saveErr := a.save(result); saveErr != nil {
+			return fmt.Errorf("phase result (%v): %w", e, saveErr)
+		}
+		return e
 	}
 	if e := gate(); e != nil {
 		return e
@@ -240,14 +303,22 @@ func executeCampaign(ctx context.Context, commit string, specs []workloadMatrixS
 	if e := a.save(result); e != nil {
 		return e
 	}
-	if e := a.build(work, specs, measure); e != nil {
-		result.Builds = "BLOCKED"
-		if len(result.Phases) > 0 && result.Phases[len(result.Phases)-1].Status == "FAIL" {
-			result.Builds = "FAIL"
+	if built < len(specs) {
+		if e := a.build(work, specs[built:], measure); e != nil {
+			result.Builds = "BLOCKED"
+			if len(result.Phases) > 0 && result.Phases[len(result.Phases)-1].Status == "FAIL" {
+				result.Builds = "FAIL"
+			}
+			if a.checkpoint != nil && errors.Is(e, errBuildAudit) {
+				return pause("audit failed", e)
+			}
+			return e
 		}
-		return e
 	}
 	result.Builds = "PASS"
+	if a.pauseAfterBuilds && a.checkpoint != nil && built < len(specs) {
+		return pause("builds complete", nil)
+	}
 	for i, s := range specs {
 		if e := gate(); e != nil {
 			return errors.Join(err, e)

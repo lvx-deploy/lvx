@@ -410,6 +410,37 @@ func TestSharedCampaignG5G6Planning(t *testing.T) {
 	if err := c.verifyImages(p, settled); err != nil {
 		t.Fatal(err)
 	}
+	t.Run("restore paused builds", func(t *testing.T) {
+		active := p
+		// The fixture plans the edge but never runs the deploy that settles its intent.
+		active.Network.Foundation.OnDeploy = ""
+		active.Network.Edge.OnDeploy = ""
+		active.Images = slices.Clone(p.Images)
+		for i, img := range active.Images {
+			resolved := *img.Resolved
+			resolved.Runtime.Digest = specs[0].RuntimeDigest
+			active.Images[i].Resolved = &resolved
+		}
+		st := settled
+		st.Provider.AWS.Storage.BucketName = "bucket"
+		st.Provider.AWS.AutomationRoleARN = "role"
+		st.Network.AWS = &state.NetworkAWS{Foundation: state.NetworkAWSFoundation{VPC: state.NetworkVPC{ID: "vpc"}, Subnets: []state.NetworkSubnet{{ID: "subnet"}}}, Edge: state.NetworkAWSEdge{LoadBalancer: &state.NetworkLoadBalancer{ARN: "lb"}}}
+		rebuilt := sharedWorkloadProject{models: map[string]string{}, ready: map[string]campaignImage{}}
+		rebuilt.project.ProjectID = active.ID
+		if err := rebuilt.restoreImages(active, st, specs, campaignPause{Built: 2, NAT: "nat"}); err != nil {
+			t.Fatal(err)
+		}
+		if len(rebuilt.models) != 1 || len(rebuilt.ready) != 2 || rebuilt.baseline.nat != "nat" || rebuilt.runtimeDigest != specs[0].RuntimeDigest || rebuilt.cacheRepository == "" {
+			t.Fatal("incomplete resumed project")
+		}
+		if active.Images[0].OnDeploy != "" {
+			t.Fatal("resume planned a new image")
+		}
+		active.Images[0].Resolved.Runtime.Digest = "different"
+		if rebuilt.restoreImages(active, st, specs, campaignPause{Built: 2, NAT: "nat"}) == nil {
+			t.Fatal("accepted changed pin")
+		}
+	})
 	if !c.matchArtifacts([]string{"ami-1", "ami-0"}, false) || c.matchArtifacts([]string{"ami-1"}, false) || c.matchArtifacts([]string{"snap-0", "snap-1", "extra"}, true) {
 		t.Fatal("retained inventory mismatch")
 	}

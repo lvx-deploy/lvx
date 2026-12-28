@@ -122,7 +122,8 @@ RUN=$(python3 scripts/qualification_workspace.py isolated 0.36.0 regression)
 ```
 
 Open the printed folder under
-`../qualification-evidence/vllm-<version>/<rows>/<UTC>-<commit>-<suffix>/`. Each retry gets a new
+`../qualification-evidence/vllm-<version>/<rows>/<UTC>-<commit>-<suffix>/`. Each fresh retry gets a
+new folder. To [resume a paused campaign](#pause-or-resume-a-shared-campaign), keep the original
 folder. Existing parent directories must be private and owned by you. Keep the entire folder
 private, including logs and local project configuration.
 
@@ -159,8 +160,9 @@ The verbose runner prints the project, plan, state, progress and evidence paths 
 when the test exits. Build and workload step failures also print the checkpoint path. Open
 `project/` to inspect the current files. Avoid edits and competing operations while the runner owns
 the project. After teardown, use the numbered snapshots in `evidence/` to see the earlier resources.
-Progress files are historical records and cannot resume a deleted project. The
-[supervised recovery procedure](#inference-catalog-recovery) has its own workspace and watchdog.
+Only an explicit `Pause` in the original `campaign.json` can resume a retained campaign. Snapshots
+cannot restore deleted resources. The [supervised recovery procedure](#inference-catalog-recovery)
+has its own workspace and watchdog.
 
 ## Qualification credentials
 
@@ -324,10 +326,12 @@ storage, model pins and cached runtime, and requires a clean audit and no-op pla
 the failed batch and mark unattempted service rows `NOT RUN`. After a context or reasoning assertion
 fails, continue only if the other checks and reset pass. Keep the failed result. Uncertain model
 startup, quota or credential problems, privacy failures, missed deadlines, evidence errors or
-incomplete cleanup stop further work. The runner attempts one final project cascade within the
-cleanup reserve. It checks for remaining project instances, NAT gateways, AMIs, volumes, snapshots
-and launch templates alongside the audit and scoped purge preview. If the process is interrupted,
-inspect the retained state and recover the original project before starting another approved batch.
+incomplete cleanup stop further work. Unless the runner records an
+[approved pause](#pause-or-resume-a-shared-campaign), it attempts one final project cascade within
+the cleanup reserve. It checks for remaining project instances, NAT gateways, AMIs, volumes,
+snapshots and launch templates alongside the audit and scoped purge preview. If the process is
+interrupted, inspect the retained state and recover the original project before starting another
+approved batch.
 
 Review private `campaign.json` for setup, build status, batch membership, service rows and teardown.
 `SetupMS`, `TeardownMS` and `ElapsedMS` report wall time in milliseconds. Setup begins after
@@ -343,6 +347,71 @@ post-delete inventory is empty. Report only the sanitized cause and disposition.
 A completed campaign still requires [direct inventory and privacy review](#cleanup-and-disposition).
 Report unattempted rows as `NOT RUN`. For a restart, select only the rows that still need work in a
 newly approved project. Never adopt an abandoned project.
+
+### Pause or resume a shared campaign
+
+**By default the runner tears down the project.** For a shared campaign only, a maintainer can
+separately approve retaining an idle project until explicit resume or cleanup. **Charges continue
+without a timer or automatic cleanup.** Estimate the ongoing rate for the NAT gateway, load
+balancer, public addresses, snapshots, cached runtime, storage, logs and secrets. Record who owns
+cleanup and how they will monitor costs. A bounded test budget alone never authorizes open-ended
+retention. Keep the active work deadline and cleanup reserve.
+
+Before starting the [shared campaign](#shared-compatibility-campaign), choose one setting.
+
+| `LVX_E2E_AWS_CAMPAIGN_RETAIN` | When the runner pauses                                                           |
+| ----------------------------- | -------------------------------------------------------------------------------- |
+| Unset                         | Never                                                                            |
+| `on-audit-failure`            | A post-build audit is the only failed check and its private diagnostic was saved |
+| `after-builds`                | The same audit failure, or all builds completed before service testing           |
+
+A pause requires ready images, settled models and networking, no pending plan, terminated workers
+and verified idle inventory. The runner checks the account, AMIs, backing snapshots, project
+instances, scaling groups, launch templates, volumes and serving resources. Setup, staging,
+incomplete builds, service failures, lost inventory access, evidence errors and exhausted work
+windows cannot request a pause. They follow the existing failure and cleanup rules.
+
+A paused test exits nonzero and prints `PAUSED`. Look for `Pause` in the original
+`$RUN/campaign.json` with the reason, time, retained build count and prior work budget. Service rows
+and teardown remain `NOT RUN`. The runner exits, so the terminal can close. Keep the folder in
+place. Never edit the plan, state or result to force a continuation. A crash, interruption or
+archived snapshot does not create a pause.
+
+1. Review the original audit diagnostic, project and inventory. For the same frozen candidate, get
+   fresh approval for the next action and an updated spending estimate including past work and idle
+   charges. Refresh the session and supply a new bounded work window beginning after the pause, with
+   its own cleanup reserve. Record retention approval again if another pause is allowed.
+2. Reopen the **same** workspace. Set `RUN` to its original absolute path and repeat the
+   [workspace exports](#find-a-qualification-project) from the frozen checkout. Restore the same
+   project, account, region, profile, manifest, ordered rows, concurrency and campaign settings.
+   Skip workspace creation, initialization and bootstrap.
+3. Choose **one** action below. Repeat the shared campaign test command with the updated limits.
+   Unset both controls afterwards.
+
+```bash
+# Verify retained builds, build any remaining rows and test services in order.
+unset LVX_E2E_AWS_CAMPAIGN_RETAIN
+export LVX_E2E_AWS_CAMPAIGN_ACTION=resume
+```
+
+```bash
+# Delete the paused project without building or serving.
+unset LVX_E2E_AWS_CAMPAIGN_RETAIN
+export LVX_E2E_AWS_CAMPAIGN_ACTION=cleanup
+```
+
+Both actions verify the project binding, candidate, binary hashes and unchanged working files.
+Resume also requires a new clean audit, strict preflight, the original network and cache, verified
+artifacts and sufficient quota. The original failure remains in the phase history. Each continuation
+stores the preceding result and fresh diagnostics under `evidence/continuation-*/`. Cleanup runs the
+normal cascade and absence checks even if its pre-delete audit reports findings. A cleanup pass does
+not qualify the service rows.
+
+**A refused handoff leaves the project billable.** Check the current `campaign.json` and the private
+diagnostics. Retry only after resolving the cause. If the checkpoint is gone, ownership has changed
+or the original state cannot be verified, stop and follow
+[manual cleanup and inventory](#cleanup-and-disposition) for the acknowledged project. Never use a
+fresh campaign to adopt it.
 
 ### Inference catalog recovery
 

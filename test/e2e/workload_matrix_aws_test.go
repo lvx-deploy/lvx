@@ -49,7 +49,7 @@ func TestWorkloadMatrixAWS(t *testing.T) {
 func runWorkloadScenario(t *testing.T, recovery bool) {
 	t.Helper()
 	reportWorkloadPaths(t, "results.json")
-	if os.Getenv(envRunCampaign) != "" || os.Getenv(envCampaignRows) != "" || os.Getenv(envBuildConcurrency) != "" {
+	if os.Getenv(envRunCampaign) != "" || os.Getenv(envCampaignRows) != "" || os.Getenv(envBuildConcurrency) != "" || os.Getenv(envCampaignAction) != "" || os.Getenv(envCampaignRetain) != "" {
 		t.Fatal("isolated workloads cannot run with campaign controls")
 	}
 	spec, budget, err := loadWorkloadRunConfig(os.Getenv)

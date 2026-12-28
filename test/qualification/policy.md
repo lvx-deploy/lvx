@@ -114,6 +114,11 @@ failure reproduction or changes to shared behavior. It also exercises key and re
 on that configuration. Add isolated coverage when a change could affect the shared lifecycle
 differently on another GPU or model.
 
+An [explicitly approved pause](runbook.md#pause-or-resume-a-shared-campaign) can retain a verified
+idle project at a build boundary. Keep the original results. Resume only the same candidate with
+fresh approval, a clean audit and reverified resources. Retention does not count as cleanup or a
+pass. Every other interruption requires operator review before recovery.
+
 A failed shared prerequisite blocks the campaign. Mark untouched rows `NOT RUN`. A local failure
 remains a failure even if later rows pass. Stop on unsafe or ambiguous failures and on any failed
 reset. Report final cleanup separately. All required checks and project inventories must pass
