@@ -91,8 +91,14 @@ charges. Inspect the current [savepoint](../../../test/qualification/runbook.md#
 before deletion. For deferred verification, require separate approval for unverified GPU charges
 and set `LVX_E2E_AWS_CAMPAIGN_DEFER_VERIFICATION=1` only with approved SSO retention. Use
 `recover` under fresh approval for a current Savepoint and `resume` for Pause. Check worker absence
-and costs urgently when access returns. Without a valid continuation point, prioritize cleanup. Never restart an
-interrupted mutation on the assumption that login was the only failure.
+and costs urgently when access returns. For [active recovery](../../../test/qualification/runbook.md#recover-active-work),
+check for a live runner, child processes, GPUs, public exposure, generator and temporary grants.
+Report the saved network, media, scaling or removal phase, passed service checks, benchmark cells
+and any uncertain submission. Use only `cleanup` for project teardown. Never resume tests after
+project deletion starts. Check the final inventory even if the bootstrap stack is gone. Only enable
+`LVX_E2E_AWS_CAMPAIGN_HOLD_ACTIVE=1` with separate approval for ongoing compute and access.
+Never resubmit an uncertain command. Without a valid continuation point, prioritize cleanup.
+Never restart an interrupted mutation on the assumption that login was the only failure.
 
 A setup, staging or build failure blocks the group. Continue after an isolated assertion failure
 only when the runner verifies the reset. Stop on lost access, unsafe failures, exhausted limits or

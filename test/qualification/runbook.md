@@ -234,7 +234,10 @@ Neither check can detect two matching but incorrect inputs.
 
 Use a second terminal on the runner's machine under the same account. Use the private directory
 printed by the runner. Fresh runs use `$RUN/evidence`. On resume use the new `continuation-*`
-directory. Read the run ID from `status` and set `RUN_ID` to that exact value.
+directory. Read the run ID from `status` and set `RUN_ID` to that exact value. Status also shows the
+current campaign boundary, the number of saved service checks and benchmark cells, and whether the
+runner has a confirmed measurement command. A saved point can be present while the runner is still
+working. Never start a second runner against it.
 
 ```bash
 cd "$RUN/candidate" || exit 1
@@ -453,18 +456,20 @@ the failed batch and mark unattempted service rows `NOT RUN`. After a context or
 fails, continue only if the other checks and reset pass. Keep the failed result. Uncertain model
 startup, quota or credential problems, privacy failures, missed deadlines, evidence errors or
 incomplete cleanup stop further work. Unless the runner records an
-[approved pause or verification hold](#pause-or-resume-a-shared-campaign), it attempts one final
-project cascade within the cleanup reserve. It checks for remaining project instances, NAT gateways,
-AMIs, volumes, snapshots and launch templates alongside the audit and scoped purge preview. If the
-process is interrupted, inspect the retained state and recover the original project before starting
-another approved batch.
+[approved pause or hold](#pause-or-resume-a-shared-campaign), it attempts one final project cascade
+within the cleanup reserve. It checks for remaining project instances, NAT gateways, AMIs, volumes,
+snapshots and launch templates alongside the audit and scoped purge preview. If the process is
+interrupted, inspect the retained state and recover the original project before starting another
+approved batch.
 
 Review private `campaign.json` for setup, build status, batch membership, service rows and teardown.
 `SetupMS`, `TeardownMS` and `ElapsedMS` report wall time in milliseconds. Setup begins after
 bootstrap and the initial handoff. Each batch directory holds build evidence. The batch duration
 includes concurrent downloads and the image watch. Count it once for the whole batch. Each service
 directory contains `results.json` with step timings, including deployment, checks and reset. Use the
-status to distinguish skipped steps from sub-millisecond work.
+status to distinguish skipped steps from sub-millisecond work. On a continuation, reused service
+checks keep their original durations. Record each invocation separately and include any gap in
+billing estimates. Do not add the same saved step twice.
 
 When an audit fails, inspect the private `shared-audit.txt`, `pre-teardown-audit.txt` or
 `post-teardown-audit.txt` in the active evidence directory. Preserve the first failure even if the
@@ -535,13 +540,15 @@ Send a short private update in the conversation. Include the following informati
 
 Choose actions from the actual project state.
 
-| Project state                                              | Available actions                                                                                                                                                                |
-| ---------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Original campaign has a valid `Pause`                      | Investigate offline, leave paused under the existing retention approval, or request fresh approval to resume or clean up. Resume repeats verification before any remaining work. |
-| Resume refused                                             | Explain the failed check. Confirm the checkpoint still exists and warn about charges. Resolve the cause before another attempt.                                                  |
-| Cleanup verified                                           | Investigate offline or request a fresh run for the affected rows. Deleted images must be rebuilt.                                                                                |
-| Cleanup uncertain, ownership unclear or runner interrupted | Establish ownership and reconcile inventory before proposing a retry. Treat missing evidence as unresolved.                                                                      |
-| A fix changes code, settings or pins                       | Keep the frozen attempt intact. Test the fix offline, review its impact on prior evidence and seek approval for a new candidate and project.                                     |
+| Project state                                              | Available actions                                                                                                                                                                                         |
+| ---------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Current savepoint contains `Change`                        | Check the saved phase and current charges. Use only `cleanup` once project teardown has started. Review [recovery checks](#recover-active-work) before continuing.                                        |
+| Current savepoint contains `Active`                        | Check ownership, ongoing charges and public exposure immediately. After the runner stops, review the [active recovery checks](#recover-active-work) before seeking fresh approval to recover or clean up. |
+| Original campaign has a valid `Pause`                      | Investigate offline, leave paused under the existing retention approval, or request fresh approval to resume or clean up. Resume repeats verification before any remaining work.                          |
+| Resume refused                                             | Explain the failed check. Confirm the checkpoint still exists and warn about charges. Resolve the cause before another attempt.                                                                           |
+| Cleanup verified                                           | Investigate offline or request a fresh run for the affected rows. Deleted images must be rebuilt.                                                                                                         |
+| Cleanup uncertain, ownership unclear or runner interrupted | Establish ownership and reconcile inventory before proposing a retry. Treat missing evidence as unresolved.                                                                                               |
+| A fix changes code, settings or pins                       | Keep the frozen attempt intact. Test the fix offline, review its impact on prior evidence and seek approval for a new candidate and project.                                                              |
 
 For example, the [first G5/G6 pilot](results/vllm-0.36.0.md#aws-g5-and-g6-pilot) produced two ready
 images. The shared audit failed before either service ran. The cause is unknown because the audit
@@ -587,9 +594,10 @@ requires every service check to pass, removal of that row's resources and direct
 their absence.
 
 If both access paths expire, refresh the qualification profile immediately and check for a pending
-verification hold or cleanup. An interrupted deployment, a running service, an access denial or an
-ordinary timeout cannot produce an SSO checkpoint. Never replay a mutation or assume the project is
-idle after losing access. Only a runner built with these controls can use them.
+verification hold or cleanup. A running service or deployment can only use
+[active recovery](#recover-active-work). An access denial or ordinary timeout never authorizes
+automatic retention. Never replay a mutation or assume the project is idle after losing access. Only
+a runner built with these controls can use them.
 
 A paused test exits nonzero and prints `PAUSED`. Look for `Pause` in the original
 `$RUN/campaign.json`. Check its reason, time, remaining image count (`Built`), number of service
@@ -601,13 +609,12 @@ snapshot does not create a pause.
 
 #### Recover a completed step
 
-The runner atomically saves the current `Savepoint` in `campaign.json` after network setup, shared
-model staging, image creation, image verification and each successful service reset. Image creation
-records the settled plan and state binding, remaining image count and worker identities before the
-first sidecar check. Every new mutation clears the prior point first. The invocation's
-`progress.jsonl` records the boundaries. Each service directory also has `progress.jsonl` with check
-starts and outcomes. These journals explain what ran. They cannot restore an earlier state or
-restart a live service mid-check.
+The runner atomically replaces the current `Savepoint` in `campaign.json` after network setup,
+shared model staging, image creation, image verification and each successful service reset. Image
+creation records the project binding and worker identities before sidecar verification. Deployment
+watches and service checks have [additional checkpoints](#recover-active-work). The runner clears
+stale boundaries before incompatible changes. The campaign and service `progress.jsonl` files
+explain the sequence of events. Only the current campaign record can authorize a recovery check.
 
 **An unverified savepoint may still have running GPUs.** It does not establish a verified idle
 pause. Before launch, get separate approval for possible active worker and infrastructure costs
@@ -619,12 +626,71 @@ and costs immediately after sign-in. Without approval, expect cleanup. Access de
 errors, incomplete builds, active service failures and aborts do not permit this hold.
 
 Use only the current original `campaign.json` after the runner has stopped. For a crash, confirm
-that no other operator, deployment or cleanup owns the project. A current `Savepoint` permits a
+that no other operator, deployment or cleanup owns the project. A settled `Savepoint` permits a
 read-only recheck under fresh approval. `recover` verifies the frozen candidate, project files, AWS
 account, worker absence, artifacts, network, model pins, runtime cache, sidecar when applicable,
 quota, audit and no-op plan. It retries evidence collection before claiming the checkpoint. If
 verification fails, resolve that failure or use cleanup. Never resurrect an older savepoint, remove
 deletion intent or assume an orphaned resource is safe to ignore.
+
+#### Recover active work
+
+**A deployment watch, running service or benchmark can still incur charges.** The public endpoint,
+disposable key, generator and temporary gated tokenizer permission can remain active. Check the
+original project inventory, exposure and costs immediately. A saved point does not request a pause.
+An explicit abort still starts cleanup.
+
+Shared campaigns record active points automatically. To deliberately hold active work on confirmed
+AWS credential expiry, obtain separate approval before launch for ongoing compute, networking and
+temporary access without an automatic cutoff. Record who monitors costs and owns cleanup. Only then
+set `LVX_E2E_AWS_CAMPAIGN_HOLD_ACTIVE=1` with `on-sso-expiry` or `on-audit-or-sso`. The
+completed-image verification option alone does not cover this exposure. The runner can report
+`ACTIVE RECOVERY REQUIRED` during network deployment, at a deployment watch, between service checks,
+or while checking the media receiver, generator, measurement receipt, scaling group or row deletion.
+Other failures follow normal cleanup rules.
+
+After a crash or hold, confirm the runner and any child processes have stopped. Inspect
+`Savepoint.Active` or `Savepoint.Change` in the original workspace. Get fresh approval and follow
+[continuation](#continue-or-clean-up) with `recover` or `cleanup`. Recovery checks the same
+candidate, budget, project and account before continuing.
+
+- **Network setup.** The runner records the edge edit, the planned network, submission and
+  settlement. On recovery it checks the original project, account, bootstrap role, approved
+  foundation, single NAT configuration, local journal and tagged VPC, subnets and internet gateway.
+  It checks the project audit and preflight before continuing. A settled network only needs
+  verification.
+- **Deployment watch.** The first successful detach saves the image tasks, workers and log
+  identities or the original service instance and stack. The runner checks the local deployment
+  journal and requires LVX Deploy to classify the session as a resume. It never adds another image
+  or service to recover a watch. A changed task, competing intent or ambiguous batch blocks
+  recovery.
+- **Active service.** The runner verifies the original image, hardware, instance, scaling group,
+  healthy target, endpoint, key reference, shared resources, audit and no-op plan. It fetches the
+  key again. Only consecutive passed checks can be reused. If interrupted before operational privacy
+  verification finishes, the runner repeats the API and privacy checks together. This keeps private
+  response data out of checkpoints.
+- **Measurement.** Each of the five input and concurrency combinations runs as a separate command on
+  the same generator. Each keeps its original sequence offset, five warmups and 30 measured
+  requests. The runner saves validated aggregates and polls a confirmed command by its original
+  instance and command ID. If submission was uncertain, never resend it on assumption. Reconcile the
+  generator and use scoped cleanup. A partial or failed cell cannot count toward a pass.
+- **Media probe.** The runner saves the receiver identity and command receipts, readiness, API
+  checks and stop result. It polls confirmed commands and verifies an existing receiver before
+  reuse. Cleanup checks process ownership and records whether any media was fetched. A fetch or
+  missing evidence blocks a pass.
+- **Two-instance overlap.** The runner saves the initial fleet and rebalancing setting, each
+  capacity edit and request, second instance, health, startup review and inference. It then records
+  the surviving instance, inference at one instance and restoration of the original rebalancing
+  setting. Recovery compares the journal with the observed group, hardware, image and members. Never
+  increase the approved capacity to compensate for an interruption.
+- **Row removal.** After all checks pass, recovery can finish the original image cascade and verify
+  absence and the shared baseline. It cannot recreate a deleted service or skip a failed check.
+- **Project teardown.** Use `cleanup` only. The runner records generator removal, the project
+  cascade and pending inventory checks. If the bootstrap was removed, only read-only checks remain.
+  Check the final inventory before reporting cleanup.
+- **Limits.** Project creation and bootstrap precede the runner. A worker or service interrupted
+  before the first verified watch can lack a usable receipt. Stop if ownership, identity or evidence
+  cannot be established. A deleted project requires a fresh attempt for any unfinished tests.
 
 #### Continue or clean up
 
@@ -638,29 +704,35 @@ deletion intent or assume an orphaned resource is safe to ignore.
    project, account, region, profile, manifest, ordered rows, concurrency and campaign settings.
    Skip workspace creation, initialization and bootstrap.
 3. Choose **one** action below. Repeat the shared campaign test command with the updated limits.
-   Unset action and retention controls afterwards. Reapprove any retention for a new attempt.
+   Unset action and retention controls afterwards, including `LVX_E2E_AWS_CAMPAIGN_HOLD_ACTIVE`.
+   Reapprove any retention for a new attempt.
 
 ```bash
 # For a verified Pause, resume the remaining work.
 unset LVX_E2E_AWS_CAMPAIGN_RETAIN LVX_E2E_AWS_CAMPAIGN_DEFER_VERIFICATION
+unset LVX_E2E_AWS_CAMPAIGN_HOLD_ACTIVE
 export LVX_E2E_AWS_CAMPAIGN_ACTION=resume
 ```
 
 ```bash
-# For a Savepoint, reverify first and continue only if every check passes.
+# For a Savepoint before project teardown, reverify before continuing.
 unset LVX_E2E_AWS_CAMPAIGN_RETAIN LVX_E2E_AWS_CAMPAIGN_DEFER_VERIFICATION
+unset LVX_E2E_AWS_CAMPAIGN_HOLD_ACTIVE
 export LVX_E2E_AWS_CAMPAIGN_ACTION=recover
 ```
 
 ```bash
-# Delete the retained project without building or serving.
+# Delete the retained project or finish a previous teardown and inventory.
 unset LVX_E2E_AWS_CAMPAIGN_RETAIN LVX_E2E_AWS_CAMPAIGN_DEFER_VERIFICATION
+unset LVX_E2E_AWS_CAMPAIGN_HOLD_ACTIVE
 export LVX_E2E_AWS_CAMPAIGN_ACTION=cleanup
 ```
 
-All actions verify the project binding, candidate, binary hashes and unchanged working files.
-Continuing work also requires a new clean audit, strict preflight, the original network and cache,
-verified artifacts and sufficient quota. Resume skips completed services and reuses the remaining
+All actions verify the project binding, candidate and binary hashes. A watch allows journal progress
+for the same deployment. Settled points require unchanged project files. Settled work also requires
+a new clean audit, strict preflight, the original network and cache, verified artifacts and
+sufficient quota. A watch can reattach only to its original in-flight operations. The settled checks
+still apply when the deployment completes. Resume skips completed services and reuses the remaining
 AMIs. Each continuation stores the preceding result and fresh diagnostics under
 `evidence/continuation-*/`. Cleanup runs the normal cascade and absence checks even if its
 pre-delete audit reports findings. A cleanup pass does not qualify the service rows.

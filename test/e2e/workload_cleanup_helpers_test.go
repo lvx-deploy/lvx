@@ -44,6 +44,11 @@ func cleanupWorkloadProject(ctx context.Context, h *TestHelper, repo *repository
 	if err := modelDiversityCleanupAction(h, repo)(ctx, target); err != nil {
 		return errors.Join(problems, fmt.Errorf("cascade teardown did not complete"))
 	}
+	return errors.Join(problems, verifyWorkloadCleanup(ctx, h, runner, scope, accountID, image, service))
+}
+
+func verifyWorkloadCleanup(ctx context.Context, h *TestHelper, runner liveProcessRunner, scope liveInventoryScope, accountID string, image concurrentImageIdentity, service concurrentServiceIdentity) error {
+	var problems error
 	postAuditCtx, postAuditCancel := context.WithTimeout(ctx, 2*time.Minute)
 	audit := h.RunLiveContext(postAuditCtx, "project", "audit")
 	postAuditCancel()

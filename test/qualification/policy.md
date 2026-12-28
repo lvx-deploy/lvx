@@ -121,8 +121,14 @@ a confirmed sign-in failure and independent inventory access. A separate
 active resources. Require fresh live verification before reusing any saved work. If SSO interrupts
 the last reset check after verified resource removal, keep that row blocked until the full
 verification succeeds. Preserve the original result. Resume only the same candidate with fresh
-approval, a clean audit and reverified resources. Retention does not count as cleanup or a pass.
-Every other interruption requires operator review before recovery.
+approval and reverified resources. Require a clean audit before reusing settled work.
+[Active recovery](runbook.md#recover-active-work) can reattach to a verified deployment watch, reuse
+consecutive service passes and collect a confirmed benchmark command. Verify the original resources
+before continuing network setup, a media probe or a scaling operation. Interrupted deletion may
+continue only toward verified absence. Project teardown closes the campaign to further tests.
+Holding live compute and temporary access on credential expiry requires separate explicit approval.
+Retention does not count as cleanup or a pass. Every other interruption requires operator review
+before recovery.
 
 A failed shared prerequisite blocks the campaign. Mark untouched rows `NOT RUN`. A local failure
 remains a failure even if later rows pass. Stop on unsafe or ambiguous failures and on any failed

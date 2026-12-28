@@ -622,6 +622,9 @@ func readLiveKeySecret(ctx context.Context, runner liveProcessRunner, scope live
 	args = append(args, base...)
 	output, err := runner.Run(ctx, "aws", args...)
 	if err != nil {
+		if expiredAWSRead(err) {
+			return "", errReadExpired
+		}
 		return "", fmt.Errorf("read deployed API key secret")
 	}
 	token := strings.TrimSpace(string(output))

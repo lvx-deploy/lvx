@@ -244,7 +244,7 @@ async def run_cell(session, endpoint, model, tokenizer, target, concurrency, seq
     return summarize(records, time.monotonic() - start, target, concurrency)
 
 
-async def run(endpoint, model, tokenizer, disable_thinking=True):
+async def run(endpoint, model, tokenizer, disable_thinking=True, cell=None):
     key = os.environ.get("OPENAI_API_KEY", "")
     if not key:
         raise ValueError("OPENAI_API_KEY must be provided privately")
@@ -253,6 +253,8 @@ async def run(endpoint, model, tokenizer, disable_thinking=True):
                                      trust_env=False, raise_for_status=False) as session:
         cells = []
         for index, (target, concurrency) in enumerate(CELLS):
+            if cell is not None and index != cell:
+                continue
             try:
                 cells.append(await run_cell(session, endpoint, model, tokenizer, target, concurrency, index * 1000, disable_thinking))
             except (ValueError, asyncio.TimeoutError) as exc:
@@ -273,6 +275,8 @@ def main():
     parser.add_argument("--region", required=True)
     parser.add_argument("--tokenizer-backend", choices=("transformers", "mistral-common"), required=True)
     parser.add_argument("--standard-chat", action="store_true", help="omit Qwen-specific thinking controls")
+    parser.add_argument("--cell", type=int, choices=range(len(CELLS)),
+                        help="run one case with its original deterministic sequence offset")
     args = parser.parse_args()
     parsed = urlsplit(args.endpoint)
     if parsed.scheme not in ("http", "https") or not parsed.hostname or parsed.username or parsed.password or parsed.query or parsed.fragment or not parsed.path.endswith("/v1/chat/completions"):
@@ -284,7 +288,7 @@ def main():
         import transformers
         tokenizer = transformers.AutoTokenizer.from_pretrained(args.tokenizer_repo, revision=args.tokenizer_revision, trust_remote_code=False)
         validate_tokenizer_backend(args.tokenizer_backend, tokenizer)
-        cells = asyncio.run(run(args.endpoint, args.model, tokenizer, not args.standard_chat))
+        cells = asyncio.run(run(args.endpoint, args.model, tokenizer, not args.standard_chat, args.cell))
         result = {"generator": host, "tokenizer_repo": args.tokenizer_repo,
                   "tokenizer_revision": args.tokenizer_revision, "tokenizer_backend": args.tokenizer_backend, "transformers_version": transformers.__version__,
                   "warmup_per_cell": WARMUP, "samples_per_cell": SAMPLES, "cells": cells}

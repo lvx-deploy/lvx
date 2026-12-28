@@ -91,7 +91,11 @@ func (c *sharedWorkloadProject) verifyBaseline(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
-	if err := c.preflight(ctx, c.base); err != nil {
+	return c.verifySharedResources(ctx, b, c.base)
+}
+
+func (c *sharedWorkloadProject) verifySharedResources(ctx context.Context, b campaignBaseline, cfg liveScenarioPreflightConfig) error {
+	if err := c.preflight(ctx, cfg); err != nil {
 		return err
 	}
 	if result := c.h.RunLiveContext(ctx, "plan"); result.ExitCode != 0 || !strings.Contains(result.Output, "Result: NO CHANGES (0 operations)") {
@@ -102,6 +106,10 @@ func (c *sharedWorkloadProject) verifyBaseline(ctx context.Context) error {
 	if errors.Is(auditErr, errRecordedAudit) && campaignSSOFailure(audit) {
 		auditErr = errors.Join(errCampaignSSO, auditErr)
 	}
+	return errors.Join(auditErr, c.verifySharedInventory(ctx, b))
+}
+
+func (c *sharedWorkloadProject) verifySharedInventory(ctx context.Context, b campaignBaseline) error {
 	// An unchanged local plan does not establish live ALB or NAT readiness.
 	vpc := "Name=vpc-id,Values=" + b.vpc
 	ids, err := c.query(ctx, "ec2", "describe-nat-gateways", "--filter", vpc, "Name=state,Values=available", "--query", "NatGateways[].NatGatewayId")
@@ -129,7 +137,7 @@ func (c *sharedWorkloadProject) verifyBaseline(ctx context.Context) error {
 		}
 	}
 	c.baseline = b
-	return auditErr
+	return nil
 }
 
 func (c *sharedWorkloadProject) query(ctx context.Context, args ...string) ([]string, error) {
@@ -165,13 +173,47 @@ func (c *sharedWorkloadProject) reset(ctx context.Context, imageID string, image
 		len(p.Endpoints) != 1 || p.Endpoints[0].ID != service.EndpointID || len(p.Keys) != 1 || p.Keys[0].ID != service.KeyID || validateLiveComponentID(common.ComponentKindImage, imageID) != nil {
 		return fmt.Errorf("row identity incomplete, require final project cleanup")
 	}
+	var cp *campaignPause
+	if c.active != nil {
+		cp, err = c.newChange(saveRemoval, "reset requested")
+		if err != nil {
+			return err
+		}
+		service.EndpointURL = ""
+		cp.Change.Image, cp.Change.Service = image, service
+		cp.Change.Scope = changeScope(p, s, saveRemoval, cp.Change)
+		if err := c.recordChange(cp, "reset requested"); err != nil {
+			return err
+		}
+	}
 	if c.h.RunLiveContext(ctx, "image", "delete", imageID, "--cascade", "--yes").ExitCode != 0 {
 		return fmt.Errorf("plan workload deletion")
 	}
-	if c.h.RunLiveContextAttached(ctx, "deploy", "--yes", "--wait-services").ExitCode != 0 {
-		return fmt.Errorf("remove workload")
+	if cp != nil {
+		if err := c.recordChange(cp, "reset planned"); err != nil {
+			return err
+		}
+	}
+	if err := c.deployRemoval(ctx); err != nil {
+		return err
 	}
 	delete(c.ready, imageID)
+	if cp != nil {
+		if err := c.recordChange(cp, "reset deployed"); err != nil {
+			return err
+		}
+	}
+	err = c.verifyRowRemoval(ctx, image, service)
+	if cp != nil && c.holdActive && errors.Is(err, errReadExpired) {
+		return errActiveExpired
+	}
+	if err == nil {
+		c.change = nil
+	}
+	return err
+}
+
+func (c *sharedWorkloadProject) verifyRowRemoval(ctx context.Context, image concurrentImageIdentity, service concurrentServiceIdentity) error {
 	wait, cancel := context.WithTimeout(ctx, 10*time.Minute)
 	defer cancel()
 	for {
@@ -190,7 +232,12 @@ func (c *sharedWorkloadProject) reset(ctx context.Context, imageID string, image
 	}
 	// Only the final read-only check can be deferred. Never retain after
 	// an interrupted delete or without proving the row resources are gone.
-	err = c.verifyBaseline(ctx)
+	if c.change != nil && c.change.Reason == saveRemoval {
+		if err := c.recordChange(c.change, "row absent"); err != nil {
+			return err
+		}
+	}
+	err := c.verifyBaseline(ctx)
 	if errors.Is(err, errCampaignSSO) {
 		return errResetSSO
 	}

@@ -197,10 +197,21 @@ func (run workloadRun) executeRow(workCtx context.Context, spec workloadMatrixSp
 	var generator *workloadGenerator
 	generatorClean := false
 	overlapEvidence := workloadOverlapEvidence{Control: spec.Row.OverlapControl, State: "not-run"}
+	var point *campaignActive
+	var prefix []workloadResult
+	if shared != nil && shared.active != nil {
+		point = shared.active
+		serviceStarted = point.Started
+		overlapEvidence = point.Overlap
+	}
 	if publicWorkload {
-		generator, err = newWorkloadGenerator(runner, scope, project.AccountID)
-		if err != nil {
-			return nil, err
+		if shared != nil && shared.generator != nil {
+			generator = shared.generator
+		} else {
+			generator, err = newWorkloadGenerator(runner, scope, project.AccountID)
+			if err != nil {
+				return nil, err
+			}
 		}
 		if shared == nil {
 			t.Cleanup(func() {
@@ -272,41 +283,62 @@ func (run workloadRun) executeRow(workCtx context.Context, spec workloadMatrixSp
 		{Name: "service and resume", Run: func(ctx context.Context) error {
 			ctx, cancel := context.WithTimeout(ctx, serviceWindow)
 			defer cancel()
-			add := h.RunLiveContext(ctx, "service", "add", image.ID, "--name", "workload-qualification", "--instance-type", spec.Row.InstanceType, "--min-instances", "1", "--max-instances", "1", "--yes")
-			serviceID := h.ExtractIDWithPrefix(add.Output, "srv")
-			if add.ExitCode != 0 || validateLiveComponentID(common.ComponentKindService, serviceID) != nil {
-				return fmt.Errorf("plan service")
-			}
-			endpoint := h.RunLiveContext(ctx, "endpoint", "add", serviceID, "--name", "qualification", "--with-key=qualification", "--rate-limit", strconv.Itoa(keyRate), "--yes")
-			if endpoint.ExitCode != 0 {
-				return fmt.Errorf("plan endpoint and key")
-			}
-			p, err := repo.ReadPlan()
-			if err != nil {
-				return fmt.Errorf("read service graph")
-			}
-			if shared != nil {
-				st, readErr := repo.ReadState()
-				if readErr != nil || shared.verifyImages(p, st) != nil {
-					return fmt.Errorf("image inventory changed before service deployment")
+			var serviceID string
+			if point != nil {
+				p, readErr := repo.ReadPlan()
+				if readErr != nil {
+					return readErr
 				}
-				p.Images = []plan.Image{image}
-			}
-			scenario, err = validateWorkloadServiceGraph(image.ID, spec.Row.InstanceType, keyRate, p)
-			if err != nil {
-				return err
-			}
-			if shared != nil {
-				err = shared.preflight(ctx, preflight)
+				scenario, err = overlapGraph(p, spec, point)
+				if err != nil {
+					return err
+				}
+				serviceID = scenario.Services[0].ID
 			} else {
-				_, err = runLiveScenarioPreflight(ctx, preflight, liveScenarioPreflightDeps{Process: runner, RunCandidate: liveCandidatePreflightRunner(h)})
+				add := h.RunLiveContext(ctx, "service", "add", image.ID, "--name", "workload-qualification", "--instance-type", spec.Row.InstanceType, "--min-instances", "1", "--max-instances", "1", "--yes")
+				serviceID = h.ExtractIDWithPrefix(add.Output, "srv")
+				if add.ExitCode != 0 || validateLiveComponentID(common.ComponentKindService, serviceID) != nil {
+					return fmt.Errorf("plan service")
+				}
+				endpoint := h.RunLiveContext(ctx, "endpoint", "add", serviceID, "--name", "qualification", "--with-key=qualification", "--rate-limit", strconv.Itoa(keyRate), "--yes")
+				if endpoint.ExitCode != 0 {
+					return fmt.Errorf("plan endpoint and key")
+				}
+				p, err := repo.ReadPlan()
+				if err != nil {
+					return fmt.Errorf("read service graph")
+				}
+				if shared != nil {
+					st, readErr := repo.ReadState()
+					if readErr != nil || shared.verifyImages(p, st) != nil {
+						return fmt.Errorf("image inventory changed before service deployment")
+					}
+					p.Images = []plan.Image{image}
+				}
+				scenario, err = validateWorkloadServiceGraph(image.ID, spec.Row.InstanceType, keyRate, p)
+				if err != nil {
+					return err
+				}
+				if shared != nil {
+					err = shared.preflight(ctx, preflight)
+				} else {
+					_, err = runLiveScenarioPreflight(ctx, preflight, liveScenarioPreflightDeps{Process: runner, RunCandidate: liveCandidatePreflightRunner(h)})
+				}
+				if err != nil {
+					return err
+				}
+				serviceStarted = time.Now().UTC().Add(-time.Minute)
+				point = &campaignActive{Row: spec.Row.ID, Started: serviceStarted, Overlap: overlapEvidence, Watch: true}
+			}
+			if !point.Watch {
+				serviceIdentity, err = shared.currentService(ctx, scenario, false)
+			} else {
+				serviceIdentity, err = runWorkloadServiceDeploy(ctx, h, repo, runner, scope, scenario, true, shared, point)
 			}
 			if err != nil {
-				return err
-			}
-			serviceStarted = time.Now().UTC().Add(-time.Minute)
-			serviceIdentity, err = runWorkloadServiceDeploy(ctx, h, repo, runner, scope, scenario, true)
-			if err != nil {
+				if errors.Is(err, errActiveExpired) {
+					return err
+				}
 				if publicWorkload {
 					diagnosticCtx, diagnosticCancel := context.WithTimeout(workCtx, 3*time.Minute)
 					diagnosticErr := captureWorkloadServiceBootDiagnostic(diagnosticCtx, runner, scope, serviceID, evidenceDir)
@@ -317,8 +349,20 @@ func (run workloadRun) executeRow(workCtx context.Context, spec workloadMatrixSp
 				}
 				return err
 			}
+			if shared != nil && !shared.disableActive && point.Watch {
+				next := *point
+				next.Watch = false
+				next.ServiceHash = activeDigest(serviceIdentity)
+				point = &next
+				if err := shared.saveActive(saveService, point); err != nil {
+					return err
+				}
+			}
 			token, err = readLiveKeySecret(ctx, runner, scope, serviceIdentity.KeyID, serviceIdentity.KeySecretARN)
 			if err != nil {
+				if shared != nil && shared.holdActive && errors.Is(err, errReadExpired) {
+					return errActiveExpired
+				}
 				return err
 			}
 			clientIP, err = fetchWorkloadClientIP(ctx, client, serviceIdentity.EndpointURL)
@@ -473,6 +517,12 @@ func (run workloadRun) executeRow(workCtx context.Context, spec workloadMatrixSp
 				if err != nil {
 					return err
 				}
+				if shared != nil && shared.active != nil {
+					return shared.runMedia(ctx, serviceIdentity.InstanceIDs[0], generator.token, func(url string) error {
+						_, e := assertWorkloadTextOnlyAPI(ctx, client, serviceIdentity.EndpointURL, token, model, url, disableThinking)
+						return e
+					})
+				}
 				probeURL, stop, err := startWorkloadMediaProbe(ctx, runner, scope, serviceIdentity.InstanceIDs[0], generator.token)
 				if err == nil {
 					_, err = assertWorkloadTextOnlyAPI(ctx, client, serviceIdentity.EndpointURL, token, model, probeURL, disableThinking)
@@ -492,6 +542,9 @@ func (run workloadRun) executeRow(workCtx context.Context, spec workloadMatrixSp
 				ctx, cancel := context.WithTimeout(ctx, 110*time.Minute)
 				defer cancel()
 				defer func() {
+					if errors.Is(retErr, errActiveExpired) {
+						return
+					}
 					cleanupCtx, cleanupCancel := context.WithTimeout(workCtx, 15*time.Minute)
 					defer cleanupCancel()
 					cleanupErr := generator.cleanupAndRevoke(cleanupCtx)
@@ -506,6 +559,18 @@ func (run workloadRun) executeRow(workCtx context.Context, spec workloadMatrixSp
 				if err != nil {
 					return fmt.Errorf("read generator network state")
 				}
+				if shared != nil && shared.active != nil && shared.active.Benchmark != nil && shared.active.Benchmark.Complete() {
+					data, e := shared.active.Benchmark.combine(scope.Region, spec)
+					if e != nil {
+						return e
+					}
+					return os.WriteFile(filepath.Join(evidenceDir, "measurement.json"), data, 0600)
+				}
+				if shared != nil && shared.active != nil && shared.active.Benchmark == nil {
+					if err := shared.saveBenchmark(benchmarkProgress{Run: generator.token}); err != nil {
+						return err
+					}
+				}
 				hfSecretARN := ""
 				if spec.Row.Gated {
 					hfSecretARN, err = generator.allowGatedTokenizer(ctx, current, serviceIdentity.ServiceID)
@@ -513,11 +578,23 @@ func (run workloadRun) executeRow(workCtx context.Context, spec workloadMatrixSp
 						return err
 					}
 				}
-				instance, err := generator.launch(ctx, current, serviceIdentity.ServiceID)
-				if err != nil {
-					return err
+				instance := generator.instanceID
+				if instance == "" {
+					instance, err = generator.launch(ctx, current, serviceIdentity.ServiceID)
+					if err != nil {
+						return err
+					}
 				}
-				data, measureErr := generator.measure(ctx, instance, filepath.Join(root, "scripts", "qualification_workload_measure.py"), serviceIdentity.EndpointURL, model, spec.Row.Model, spec.Revision, serviceIdentity.KeySecretARN, hfSecretARN, disableThinking, spec.Row.TokenizerBackend, spec.Campaign)
+				var journal *sharedWorkloadProject
+				if shared != nil && shared.active != nil {
+					journal = shared
+					b := *shared.active.Benchmark
+					b.Instance = instance
+					if err := shared.saveBenchmark(b); err != nil {
+						return err
+					}
+				}
+				data, measureErr := generator.measure(ctx, instance, filepath.Join(root, "scripts", "qualification_workload_measure.py"), serviceIdentity.EndpointURL, model, serviceIdentity.KeySecretARN, hfSecretARN, spec, journal)
 				if len(data) > 0 {
 					if err := os.WriteFile(filepath.Join(evidenceDir, "measurement.json"), data, 0600); err != nil {
 						measureErr = errors.Join(measureErr, fmt.Errorf("save sanitized measurement"))
@@ -560,6 +637,9 @@ func (run workloadRun) executeRow(workCtx context.Context, spec workloadMatrixSp
 					_, err := assertWorkloadAPICapture(ctx, client, serviceIdentity.EndpointURL, token, disableThinking, &privateOutputs)
 					return err
 				}
+				if shared != nil && shared.active != nil {
+					return shared.campaignOverlap(ctx, &serviceIdentity, before, review, api, &overlapEvidence)
+				}
 				return runWorkloadOverlap(ctx, h, runner, scope, serviceIdentity, before, review, api, &overlapEvidence)
 			}},
 		}
@@ -591,6 +671,39 @@ func (run workloadRun) executeRow(workCtx context.Context, spec workloadMatrixSp
 		})
 		checks = compatibilityChecks(checks)
 	}
+	var activeExpiry bool
+	canSave := shared != nil && !shared.disableActive
+	// The API checks feed private values into the privacy assertions. Refresh
+	// them together if interrupted before those assertions have completed.
+	if point != nil && !point.Watch && len(point.Passed) > 0 {
+		prefix = resumePrefix(point.Passed)
+		if err := provision[0].Run(workCtx); err != nil {
+			return nil, err
+		}
+		if _, _, err := waitForLiveModelList(workCtx, client, serviceIdentity.EndpointURL, token); err != nil {
+			return nil, err
+		}
+		if len(prefix) != len(point.Passed) {
+			next := *point
+			next.Passed = prefix
+			point = &next
+			if err := shared.saveActive(saveService, point); err != nil {
+				return nil, err
+			}
+		}
+		if point.Benchmark != nil && point.Benchmark.Complete() && point.Benchmark.Run == "" {
+			data, err := point.Benchmark.combine(scope.Region, spec)
+			if err != nil {
+				return nil, err
+			}
+			if err := os.WriteFile(filepath.Join(evidenceDir, "measurement.json"), data, 0600); err != nil {
+				return nil, err
+			}
+			generatorClean = true
+		}
+		provision = nil
+		checks = checks[len(prefix)-1:]
+	}
 	var evidenceErr error
 	rowCtx, stopRow := context.WithCancel(workCtx)
 	defer stopRow()
@@ -612,8 +725,51 @@ func (run workloadRun) executeRow(workCtx context.Context, spec workloadMatrixSp
 			fn := step.Run
 			label := step.Name
 			out[i].Run = func(ctx context.Context) error {
+				started := time.Now()
+				if canSave && shared.holdActive && shared.active != nil {
+					if e := shared.checkReadAccess(ctx); errors.Is(e, errReadExpired) {
+						activeExpiry = true
+						stopRow()
+						return errActiveExpired
+					} else if e != nil {
+						stopRow()
+						return e
+					}
+				}
 				err := fn(ctx)
+				if canSave && errors.Is(err, errActiveExpired) && shared.holdActive && shared.active != nil {
+					activeExpiry = true
+					stopRow()
+					return err
+				}
+				if err == nil && canSave {
+					if shared.active != nil {
+						point = shared.active
+					}
+					next := *point
+					next.Overlap = overlapEvidence
+					next.Media, next.Scale = nil, nil
+					if label == "two-instance overlap" {
+						next.ServiceHash = activeDigest(serviceIdentity)
+					}
+					next.Passed = append(slices.Clone(point.Passed), workloadResult{ID: workloadStepID(label), Name: label, Status: "PASS", ElapsedMS: time.Since(started).Milliseconds()})
+					if label == "regional workload measurement" {
+						next.Benchmark = &benchmarkProgress{Cells: point.Benchmark.Cells}
+					}
+					point = &next
+					if e := shared.saveActive(saveService, point); e != nil {
+						stopRow()
+						return e
+					}
+				}
 				if err != nil {
+					if canSave {
+						canSave = false
+						if e := shared.invalidateActive(); e != nil {
+							stopRow()
+							return errors.Join(err, e)
+						}
+					}
 					if captureErr := capture(label, err); captureErr != nil {
 						evidenceErr = captureErr
 						if shared != nil {
@@ -651,7 +807,16 @@ func (run workloadRun) executeRow(workCtx context.Context, spec workloadMatrixSp
 			if captureErr != nil || generatorErr != nil || evidenceErr != nil {
 				return errors.Join(captureErr, generatorErr, evidenceErr)
 			}
-			return shared.reset(workCtx, image.ID, imageIdentity, serviceIdentity)
+			if !canSave || shared.active == nil || len(shared.active.Passed) != len(checks)+len(provision)+len(prefix) {
+				if e := shared.invalidateActive(); e != nil {
+					return e
+				}
+			}
+			err := shared.reset(workCtx, image.ID, imageIdentity, serviceIdentity)
+			if errors.Is(err, errActiveExpired) && canSave && shared.holdActive {
+				activeExpiry = true
+			}
+			return err
 		}
 		cleanupErr := cleanupWorkloadProject(ctx, h, repo, runner, scope, project.AccountID, imageIdentity, serviceIdentity)
 		return errors.Join(captureErr, generatorErr, cleanupErr)
@@ -667,8 +832,23 @@ func (run workloadRun) executeRow(workCtx context.Context, spec workloadMatrixSp
 	}
 	if shared != nil {
 		cleanup.Name = "row cleanup and shared project verification"
+		reset := cleanup.Run
+		cleanup.Run = func(ctx context.Context) error {
+			if activeExpiry {
+				return errActiveExpired
+			}
+			if canSave && shared.holdActive && shared.active != nil && errors.Is(shared.checkReadAccess(workCtx), errReadExpired) {
+				activeExpiry = true
+				return errActiveExpired
+			}
+			return reset(ctx)
+		}
 	}
 	results, runErr := executeBoundedWorkload(rowCtx, spec, budget, provision, checks, cleanup)
+	if activeExpiry {
+		return nil, errActiveExpired
+	}
+	results = append(slices.Clone(prefix), results...)
 	if controlErr != nil {
 		runErr = errors.Join(runErr, controlErr)
 	}

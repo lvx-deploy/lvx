@@ -81,6 +81,73 @@ def read_record(directory):
     return record
 
 
+def checkpoint_status(directory):
+    # Continuations still publish to the original private campaign.json.
+    parent = directory.parent if directory.name.startswith("continuation-") else directory
+    path = parent / "campaign.json"
+    if not path.exists():
+        return
+    info = path.lstat()
+    if (not stat.S_ISREG(info.st_mode) or info.st_uid != os.getuid()
+            or info.st_mode & 0o077 or info.st_size > 1 << 20):
+        raise ValueError("Unsafe campaign record")
+    campaign = json.loads(path.read_text(encoding="utf-8"))
+    if campaign.get("Pause"):
+        print("Verified idle pause. Infrastructure charges continue.")
+        return
+    point = campaign.get("Savepoint")
+    if not point:
+        print("No current recovery point.")
+        return
+    change = point.get("Change")
+    if change:
+        phases = {
+            "network provisioning": ("network edit", "network planned", "network submitted", "network settled"),
+            "row removal": ("reset requested", "reset planned", "reset deployed", "row absent"),
+            "project teardown": ("cleanup requested", "generator removed", "cascade requested",
+                                 "cascade complete", "inventory pending"),
+        }
+        reason = point.get("Reason")
+        phase = change.get("Phase")
+        if reason not in phases or phase not in phases[reason]:
+            raise ValueError("Unknown campaign change")
+        print(f"Saved {reason} step ({phase}). Resources may be billing.")
+        if reason == "project teardown":
+            print("Cleanup only. Verify final inventory.")
+        print("Confirm the runner has stopped before continuing.")
+        return
+    active = point.get("Active")
+    if not active:
+        print("Saved project boundary. Verify resources before recovery.")
+        return
+    if active.get("Build"):
+        print("Image watch saved. Build workers may be billing.")
+    else:
+        count = len(active.get("Passed") or [])
+        bench = active.get("Benchmark") or {}
+        cells = len(bench.get("Cells") or [])
+        print(f"Saved {count} service steps and {cells} of 5 benchmark cells. "
+              "Compute and a public route may still be active.")
+        for key, phases in (
+            ("Media", ("starting", "ready", "checked", "stopping", "clean")),
+            ("Scale", ("original fleet verified", "rebalance suspended", "scale up planned",
+                       "scale up requested", "second instance identified", "second instance healthy",
+                       "second startup verified", "overlap inference passed", "scale down planned",
+                       "scale down requested", "one instance healthy", "single instance inference passed",
+                       "restoring rebalance", "rebalance restored")),
+        ):
+            if active.get(key):
+                phase = active[key].get("Phase")
+                if phase not in phases:
+                    raise ValueError("Unknown service checkpoint")
+                print(f"{key} step saved ({phase}).")
+        if bench.get("Submitting"):
+            print("Unconfirmed submission. Reconcile the command before cleanup.")
+        elif bench.get("Command"):
+            print("Saved benchmark command receipt.")
+    print("Confirm the runner has stopped before recovery or cleanup.")
+
+
 def control(args, record):
     if not record["Active"] or datetime.now(timezone.utc) >= utc(record["Deadline"]):
         raise ValueError("Work window has closed")
@@ -160,6 +227,8 @@ def main():
               f"ceiling ${initial['CeilingCents']/100:.2f}.")
         if record["Requested"]:
             print(f"Requested {record['Requested']} at {record['RequestedAt']}. Check the final result.")
+        if args.command == "status":
+            checkpoint_status(args.directory)
         if args.command != "status":
             control(args, record)
         elif not record["Active"] or utc(record["Deadline"]) <= datetime.now(timezone.utc):

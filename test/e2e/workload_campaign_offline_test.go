@@ -433,6 +433,32 @@ func TestSharedCampaignG5G6Planning(t *testing.T) {
 		if len(rebuilt.models) != 1 || len(rebuilt.ready) != 2 || rebuilt.baseline.nat != "nat" || rebuilt.runtimeDigest != specs[0].RuntimeDigest || rebuilt.cacheRepository == "" {
 			t.Fatal("incomplete resumed project")
 		}
+		t.Run("only reattach to the original batch", func(t *testing.T) {
+			active := active
+			building := st
+			building.Images = slices.Clone(st.Images)
+			var watch campaignActive
+			for i := range building.Images {
+				img := &building.Images[i]
+				img.Build = state.ImageBuild{Status: common.StagingTaskStatusRunning}
+				img.Status = state.ImageStatusBuilding
+				watch.Build = append(watch.Build, concurrentImageIdentity{ImageID: img.ID})
+			}
+			// The intentionally partial fixture network needs repair and
+			// must block a watch. Isolate the two builds to test resume.
+			if verifyWatchSession(active, building, &watch) == nil {
+				t.Fatal("accepted pending repair")
+			}
+			active.Network = plan.Network{}
+			building.Network = state.Network{}
+			if err := verifyWatchSession(active, building, &watch); err != nil {
+				t.Fatal(err)
+			}
+			watch.Build[0].ImageID = "img-other"
+			if verifyWatchSession(active, building, &watch) == nil {
+				t.Fatal("adopted a different build")
+			}
+		})
 		if active.Images[0].OnDeploy != "" {
 			t.Fatal("resume planned a new image")
 		}

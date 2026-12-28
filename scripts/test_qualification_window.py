@@ -12,6 +12,35 @@ spec.loader.exec_module(window)
 
 
 class WorkWindowTests(unittest.TestCase):
+    def test_private_checkpoint_status(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            directory = Path(tmp)
+            path = directory / "campaign.json"
+            path.write_text('{"Savepoint":{"Active":{"Passed":[{}],"Benchmark":{"Cells":[{},{}],"Command":"private-id"}}}}')
+            path.chmod(0o600)
+            output = io.StringIO()
+            with contextlib.redirect_stdout(output):
+                window.checkpoint_status(directory / "continuation-test")
+            self.assertIn("2 of 5 benchmark cells", output.getvalue())
+            self.assertNotIn("private-id", output.getvalue())
+            for payload, expected in [
+                ('{"Reason":"project teardown","Change":{"Phase":"inventory pending"}}', "Cleanup only"),
+                ('{"Active":{"Scale":{"Phase":"rebalance restored"}}}', "rebalance restored"),
+                ('{"Active":{"Media":{"Phase":"checked","Run":"private-id"}}}', "checked"),
+            ]:
+                path.write_text('{"Savepoint":' + payload + '}')
+                output = io.StringIO()
+                with contextlib.redirect_stdout(output):
+                    window.checkpoint_status(directory)
+                self.assertIn(expected, output.getvalue())
+                self.assertNotIn("private-id", output.getvalue())
+            path.write_text('{"Savepoint":{"Active":{"Scale":{"Phase":"private-id"}}}}')
+            with self.assertRaises(ValueError), contextlib.redirect_stdout(io.StringIO()):
+                window.checkpoint_status(directory)
+            path.chmod(0o644)
+            with self.assertRaises(ValueError):
+                window.checkpoint_status(directory)
+
     def setUp(self):
         self.start = datetime.now(timezone.utc).replace(microsecond=0) - timedelta(seconds=2)
         self.settings = {

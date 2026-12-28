@@ -81,17 +81,24 @@ func (c *sharedWorkloadProject) build(ctx context.Context, rows []workloadMatrix
 		if err := c.checkReadAccess(ctx); err != nil {
 			return err
 		}
-		types := map[string]int{}
-		for _, s := range rows[:min(c.concurrency, len(rows))] {
-			types[s.Row.InstanceType]++
-		}
-		capacity, err := liveGVTCapacity(ctx, c.runner, c.project, types)
-		if err != nil {
-			return err
-		}
-		batch, err := nextCampaignBatch(rows, capacity, c.concurrency, c.ceiling)
-		if err != nil {
-			return err
+		var batch []workloadMatrixSpec
+		var err error
+		watching := c.active != nil && len(c.active.Build) > 0
+		if watching {
+			batch = rows[:len(c.active.Build)]
+		} else {
+			types := map[string]int{}
+			for _, s := range rows[:min(c.concurrency, len(rows))] {
+				types[s.Row.InstanceType]++
+			}
+			capacity, err := liveGVTCapacity(ctx, c.runner, c.project, types)
+			if err != nil {
+				return err
+			}
+			batch, err = nextCampaignBatch(rows, capacity, c.concurrency, c.ceiling)
+			if err != nil {
+				return err
+			}
 		}
 		ids := make([]string, len(batch))
 		for i, s := range batch {
@@ -103,9 +110,12 @@ func (c *sharedWorkloadProject) build(ctx context.Context, rows []workloadMatrix
 		}
 		c.h.t.Setenv(EnvE2EAWSWorkloadEvidence, dir)
 		since := time.Now().UTC()
+		if watching {
+			since = c.active.Started
+		}
 		// Two first-time consumers must never race to populate the same S3 prefix.
 		// Distinct pins are staged concurrently by their respective GPU workers.
-		if needsSharedStage(batch, c.models) {
+		if !watching && needsSharedStage(batch, c.models) {
 			err = measure(phaseStage, ids, func() error { return c.stage(ctx, batch[0]) })
 			if err == nil {
 				err = measure("verify staged model", ids, func() error { return c.verifyBaseline(ctx) })
@@ -123,6 +133,9 @@ func (c *sharedWorkloadProject) build(ctx context.Context, rows []workloadMatrix
 		}
 		if err == nil {
 			err = measure(phaseVerify, ids, func() error { return c.verifyBatch(ctx, batch) })
+		}
+		if errors.Is(err, errActiveExpired) {
+			return err
 		}
 		capture, cancel := context.WithTimeout(ctx, time.Minute)
 		captureErr := captureWorkloadEvidence(capture, c.runner, c.scope, c.project.Dir, dir, 1, "campaign build batch", "", since, nil, err)
@@ -199,50 +212,68 @@ func (c *sharedWorkloadProject) buildBatch(ctx context.Context, batch []workload
 	cfg.MaxGPUInstances, cfg.MaxGVTvCPUs = len(batch), c.ceiling
 	cfg.BuildTypes = map[string]string{}
 	images := make([]plan.Image, 0, len(batch))
-	for i, spec := range batch {
-		p, _, err := c.read()
-		if err != nil {
-			return err
+	if c.active != nil {
+		p, s, err := c.read()
+		if err != nil || verifyWatchSession(p, s, c.active) != nil {
+			return fmt.Errorf("refuse to apply a new build during recovery")
 		}
-		if err := checkWorkloadZoneOfferings(ctx, c.runner, c.scope.Profile, c.scope.Region, spec.Row.InstanceType, p.Network.Foundation.ZoneCount); err != nil {
-			return err
-		}
-		if c.h.RunLiveContext(ctx, campaignImageArgs(spec)...).ExitCode != 0 {
-			return fmt.Errorf("plan pinned image for %s", spec.Row.ID)
-		}
-		p, st, err := c.read()
-		if err != nil || len(p.Images) != len(c.ready)+i+1 || len(st.Images) != len(c.ready) || len(p.Services)+len(p.Endpoints)+len(p.Keys) != 0 {
-			return fmt.Errorf("unexpected campaign image plan")
-		}
-		var image plan.Image
-		for _, img := range p.Images {
-			if img.Name == "qual-"+spec.Row.ID {
-				image = img
+		for _, w := range c.active.Build {
+			for _, img := range p.Images {
+				if img.ID == w.ImageID {
+					images = append(images, img)
+				}
 			}
 		}
-		if err := validateWorkloadImage(spec, image); err != nil {
+		if len(images) != len(batch) {
+			return fmt.Errorf("incomplete recovered batch")
+		}
+	} else {
+		for i, spec := range batch {
+			p, _, err := c.read()
+			if err != nil {
+				return err
+			}
+			if err := checkWorkloadZoneOfferings(ctx, c.runner, c.scope.Profile, c.scope.Region, spec.Row.InstanceType, p.Network.Foundation.ZoneCount); err != nil {
+				return err
+			}
+			if c.h.RunLiveContext(ctx, campaignImageArgs(spec)...).ExitCode != 0 {
+				return fmt.Errorf("plan pinned image for %s", spec.Row.ID)
+			}
+			p, st, err := c.read()
+			if err != nil || len(p.Images) != len(c.ready)+i+1 || len(st.Images) != len(c.ready) || len(p.Services)+len(p.Endpoints)+len(p.Keys) != 0 {
+				return fmt.Errorf("unexpected campaign image plan")
+			}
+			var image plan.Image
+			for _, img := range p.Images {
+				if img.Name == "qual-"+spec.Row.ID {
+					image = img
+				}
+			}
+			if err := validateWorkloadImage(spec, image); err != nil {
+				return err
+			}
+			if validateLiveComponentID(common.ComponentKindImage, image.ID) != nil || validateLiveComponentID(common.ComponentKindModel, image.ModelID) != nil {
+				return fmt.Errorf("invalid image or model ID")
+			}
+			pin := campaignPin(spec)
+			if id := c.models[pin]; id != "" && id != image.ModelID {
+				return fmt.Errorf("matching weights were not reused")
+			}
+			c.models[pin] = image.ModelID
+			c.cacheRepository = pullthrough.ECRRepositoryFromUpstream(c.project.ProjectID, image.Resolved.Runtime.UpstreamImageRef)
+			c.runtimeDigest = spec.RuntimeDigest
+			cfg.BuildTypes[image.ID] = spec.Row.InstanceType
+			images = append(images, image)
+		}
+		if err := c.preflight(ctx, cfg); err != nil {
 			return err
 		}
-		if validateLiveComponentID(common.ComponentKindImage, image.ID) != nil || validateLiveComponentID(common.ComponentKindModel, image.ModelID) != nil {
-			return fmt.Errorf("invalid image or model ID")
-		}
-		pin := campaignPin(spec)
-		if id := c.models[pin]; id != "" && id != image.ModelID {
-			return fmt.Errorf("matching weights were not reused")
-		}
-		c.models[pin] = image.ModelID
-		c.cacheRepository = pullthrough.ECRRepositoryFromUpstream(c.project.ProjectID, image.Resolved.Runtime.UpstreamImageRef)
-		c.runtimeDigest = spec.RuntimeDigest
-		cfg.BuildTypes[image.ID] = spec.Row.InstanceType
-		images = append(images, image)
 	}
-	if err := c.preflight(ctx, cfg); err != nil {
-		return err
-	}
-	identities, err := runWorkloadImageBatch(ctx, c.h, c.repo, images, true)
+	identities, err := runWorkloadImageBatch(ctx, c.h, c.repo, images, true, c, batch[0].Row.ID)
 	if err != nil {
 		return err
 	}
+	c.active = nil
 	for i, id := range identities {
 		c.ready[id.ImageID] = campaignImage{batch[i].Row.ID, images[i], id}
 	}

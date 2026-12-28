@@ -175,6 +175,7 @@ func (r campaignResult) save(dir string) error {
 // A shared failure or an uncertain reset stops the batch. An isolated
 // assertion failure stays failed even if later workloads succeed.
 type campaignActions struct {
+	owner             *sharedWorkloadProject
 	previous          *campaignResult
 	snapshot          func(string) (*campaignPause, error)
 	deferVerification bool
@@ -200,6 +201,7 @@ func executeCampaign(ctx context.Context, commit string, specs []workloadMatrixS
 	work, cancel := budget.workContext(ctx)
 	defer cancel()
 	built, served := 0, 0
+	var prior *campaignPause
 	held := false
 	ssoPause := pauseOnSSO(a.retain) && a.checkpoint != nil
 	if ssoPause && a.beforeService == nil {
@@ -216,6 +218,8 @@ func executeCampaign(ctx context.Context, commit string, specs []workloadMatrixS
 		if e := validatePauseHistory(result, specs); e != nil {
 			return e
 		}
+		// The save callback may replace the same result supplied as previous.
+		prior = result.Pause
 		served = result.Pause.Served
 		built = served + result.Pause.Built
 		// The live handoff reverified the reset before claiming the checkpoint.
@@ -223,6 +227,9 @@ func executeCampaign(ctx context.Context, commit string, specs []workloadMatrixS
 		result.Rows = slices.Clone(result.Rows)
 		if !a.cleanupOnly && result.Pause.Reason == pauseResetSSO {
 			result.Rows[served-1].Status = "PASS"
+		}
+		if result.Pause.Change != nil || (result.Pause.Active != nil && !a.cleanupOnly) {
+			result.Savepoint = result.Pause
 		}
 		result.Pause = nil
 		// Claim the checkpoint before any mutation. A failed claim leaves it available.
@@ -247,21 +254,57 @@ func executeCampaign(ctx context.Context, commit string, specs []workloadMatrixS
 		cleanup, stop := context.WithDeadline(context.Background(), end)
 		defer stop()
 		result.Teardown = "IN PROGRESS"
+		if a.owner != nil && a.owner.repo != nil {
+			c := a.owner
+			cp := c.change
+			if cp == nil || cp.Reason != saveCleanup {
+				var e error
+				cp, e = c.newChange(saveCleanup, "cleanup requested")
+				if e != nil {
+					err = errors.Join(err, e)
+					cp = nil
+				}
+			}
+			if cp != nil {
+				err = errors.Join(err, c.recordChange(cp, cp.Change.Phase))
+			} else {
+				c.change = nil
+			}
+		}
 		err = errors.Join(err, a.save(result))
 		start := time.Now()
 		teardownErr := a.teardown(cleanup)
 		result.TeardownMS = time.Since(start).Milliseconds()
+		if teardownErr == nil {
+			result.Savepoint = nil
+		}
 		result.Teardown = "PASS"
 		if teardownErr != nil {
 			result.Teardown = "FAIL"
 		}
 		err = errors.Join(err, teardownErr, a.save(result))
 	}()
+	if a.owner != nil {
+		a.owner.publish = func(point *campaignPause) error {
+			if point != nil {
+				point.Budget, point.Served = budget.current(), served
+				check := result
+				check.Pause = point
+				check.BuildConcurrency = a.owner.concurrency
+				if e := validatePauseHistory(check, specs); e != nil {
+					return e
+				}
+			}
+			result.Savepoint = point
+			return a.save(result)
+		}
+	}
 	gate := func() error { return errors.Join(work.Err(), budget.check(time.Now())) }
 	if a.cleanupOnly {
 		return nil
 	}
-	if a.previous == nil {
+	setupNeeded := prior == nil || prior.Reason == saveSetup
+	if setupNeeded {
 		result.Setup = "IN PROGRESS"
 		if e := a.save(result); e != nil {
 			return e
@@ -273,6 +316,13 @@ func executeCampaign(ctx context.Context, commit string, specs []workloadMatrixS
 		start := time.Now()
 		setupErr := a.setup(work)
 		result.SetupMS = time.Since(start).Milliseconds()
+		if errors.Is(setupErr, errActiveExpired) && a.owner != nil && a.owner.holdActive && ssoPause && result.Savepoint != nil && result.Savepoint.Reason == saveSetup && gate() == nil {
+			if e := budget.sealWindow(); e != nil {
+				return errors.Join(setupErr, e)
+			}
+			held = true
+			return errors.Join(setupErr, errActiveHeld)
+		}
 		if setupErr != nil {
 			result.Setup = "BLOCKED"
 			return setupErr
@@ -349,7 +399,10 @@ func executeCampaign(ctx context.Context, commit string, specs []workloadMatrixS
 		held = true
 		return errors.Join(cause, errVerificationPending)
 	}
-	if a.previous == nil {
+	if setupNeeded {
+		if a.owner != nil {
+			a.owner.change = nil
+		}
 		if e := snapshot(saveNetwork); e != nil {
 			return e
 		}
@@ -358,8 +411,8 @@ func executeCampaign(ctx context.Context, commit string, specs []workloadMatrixS
 		} else if stop && a.snapshot != nil {
 			return pause(saveNetwork, nil)
 		}
-	} else if a.snapshot != nil {
-		reason := a.previous.Pause.Reason
+	} else if a.snapshot != nil && prior.Active == nil && prior.Change == nil {
+		reason := prior.Reason
 		switch {
 		case served > 0:
 			reason = saveReset
@@ -375,7 +428,7 @@ func executeCampaign(ctx context.Context, commit string, specs []workloadMatrixS
 		if e := gate(); e != nil {
 			return e
 		}
-		if name == phaseStage || name == phaseImages {
+		if (name == phaseStage || name == phaseImages) && (result.Savepoint == nil || result.Savepoint.Active == nil) {
 			result.Savepoint = nil
 		}
 		result.Phases = append(result.Phases, campaignPhase{Name: name, Rows: ids, Status: "IN PROGRESS"})
@@ -389,6 +442,9 @@ func executeCampaign(ctx context.Context, commit string, specs []workloadMatrixS
 		phase.Status = "PASS"
 		if e != nil {
 			phase.Status = "FAIL"
+			if errors.Is(e, errActiveExpired) {
+				phase.Status = "BLOCKED"
+			}
 		}
 		if e == nil {
 			switch name {
@@ -408,6 +464,34 @@ func executeCampaign(ctx context.Context, commit string, specs []workloadMatrixS
 	if e := gate(); e != nil {
 		return e
 	}
+	holdActive := func(cause error) error {
+		cp := result.Savepoint
+		if a.owner == nil || !a.owner.holdActive || !ssoPause || cp == nil || (cp.Active == nil && (cp.Change == nil || cp.Reason != saveRemoval)) || !errors.Is(cause, errActiveExpired) {
+			return cause
+		}
+		if e := gate(); e != nil {
+			return errors.Join(cause, e)
+		}
+		if cp.Change != nil {
+			p, s, e := a.owner.read()
+			if e != nil || cp.Binding != activeDigest(cp.Change) || a.owner.checkChange(cp, p, s) != nil {
+				return errors.Join(cause, fmt.Errorf("row deletion scope changed"))
+			}
+		} else {
+			binding, e := a.owner.boundFiles(a.owner.campaignDir, cp.Active)
+			if e != nil || binding != cp.Binding {
+				return errors.Join(cause, fmt.Errorf("active checkpoint changed"))
+			}
+		}
+		if e := budget.sealWindow(); e != nil {
+			return errors.Join(cause, e)
+		}
+		if e := a.save(result); e != nil {
+			return errors.Join(cause, e)
+		}
+		held = true
+		return errors.Join(cause, errActiveHeld)
+	}
 	if built < len(specs) {
 		result.Builds = "IN PROGRESS"
 	}
@@ -424,6 +508,9 @@ func executeCampaign(ctx context.Context, commit string, specs []workloadMatrixS
 					}
 					return pause(pauseOperator, nil)
 				}
+			}
+			if errors.Is(e, errActiveExpired) {
+				return holdActive(e)
 			}
 			result.Builds = "BLOCKED"
 			if len(result.Phases) > 0 && result.Phases[len(result.Phases)-1].Status == "FAIL" {
@@ -450,12 +537,13 @@ func executeCampaign(ctx context.Context, commit string, specs []workloadMatrixS
 		if e := gate(); e != nil {
 			return errors.Join(err, e)
 		}
+		continuing := result.Savepoint != nil && (result.Savepoint.Active != nil || result.Savepoint.Reason == saveRemoval)
 		if stop, controlErr := budget.pauseRequested(false); controlErr != nil {
 			return errors.Join(err, controlErr)
-		} else if stop && err == nil {
+		} else if stop && err == nil && !continuing {
 			return pause(pauseOperator, nil)
 		}
-		if ssoPause {
+		if ssoPause && !continuing {
 			if e := a.beforeService(work); e != nil {
 				if errors.Is(e, errReadExpired) && err == nil {
 					return hold(e)
@@ -471,20 +559,28 @@ func executeCampaign(ctx context.Context, commit string, specs []workloadMatrixS
 		}
 		if stop, controlErr := budget.pauseRequested(i == len(specs)-1); controlErr != nil {
 			return errors.Join(err, controlErr)
-		} else if stop {
+		} else if stop && !continuing {
 			if err != nil {
 				return errors.Join(err, fmt.Errorf("cannot pause with failed rows"))
 			}
 			return pause(pauseOperator, nil)
 		}
-		result.Savepoint = nil
+		if !continuing {
+			result.Savepoint = nil
+		}
 		result.Rows[i].Status = "IN PROGRESS"
 		if e := a.save(result); e != nil {
 			return errors.Join(err, e)
 		}
 		start := time.Now()
+		if a.owner != nil {
+			a.owner.disableActive = err != nil
+		}
 		status, rowErr := a.row(work, s)
 		result.Rows[i].ElapsedMS = time.Since(start).Milliseconds()
+		if errors.Is(rowErr, errActiveExpired) && err == nil {
+			return holdActive(rowErr)
+		}
 		result.Rows[i].Status = status
 		if ssoPause && status == "BLOCKED" && rowErr == errResetSSO && err == nil {
 			served = i + 1

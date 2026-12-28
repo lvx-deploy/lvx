@@ -72,7 +72,7 @@ func recordRecoveryStep(dir string, step workloadStep, cleanup bool) workloadSte
 		if err != nil {
 			status = "FAIL"
 		}
-		if err == errResetSSO {
+		if err == errResetSSO || errors.Is(err, errActiveExpired) {
 			status = "BLOCKED"
 		}
 		end := recoveryEvent(dir, step.Name, status)

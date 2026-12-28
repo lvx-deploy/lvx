@@ -54,11 +54,23 @@ func TestWorkloadCampaignAWS(t *testing.T) {
 	if err := campaignControls(action, retain); err != nil {
 		t.Fatal(err)
 	}
+	holdSetting := os.Getenv(envHoldActive)
+	if holdSetting != "" && (holdSetting != "1" || !pauseOnSSO(retain) || action == "cleanup") {
+		t.Fatal("active retention requires separate approval and SSO retention")
+	}
 	deferSetting := os.Getenv(envDeferVerification)
 	if deferSetting != "" && (deferSetting != "1" || !pauseOnSSO(retain) || action == "cleanup") {
 		t.Fatal("deferred verification requires explicit SSO retention and an active campaign")
 	}
-	project := requireAWSProject(t)
+	var project liveAWSProject
+	if action == "cleanup" {
+		project, err = campaignProjectForCleanup(os.Getenv(EnvE2EAWSProjectDir), os.Getenv(EnvE2EAWSExpectedProjectID))
+		if err != nil {
+			t.Fatal(err)
+		}
+	} else {
+		project = requireAWSProject(t)
+	}
 	if err := validateLiveWorkspace(root, project.Dir, project.ProjectID, project.Name); err != nil {
 		t.Fatal(err)
 	}
@@ -91,9 +103,9 @@ func TestWorkloadCampaignAWS(t *testing.T) {
 	repo := repository.NewWithPaths(filepath.Join(project.Dir, defaults.PlanFileName), filepath.Join(project.Dir, defaults.StateFileName))
 	h := &TestHelper{t: t, tempDir: project.Dir, binPath: cli}
 	c := sharedWorkloadProject{
-		workloadRun: workloadRun{h: h, repo: repo, project: project, root: root, runner: runner, commit: commit, cliHash: cliHash, sidecarHash: sidecar},
-		scope:       liveInventoryScope{ProjectID: project.ProjectID, Region: project.Region, Profile: project.Profile},
-		dir:         dir, budget: budget, models: make(map[string]string), configs: make(map[string]liveScenarioPreflightConfig),
+		cleanupOnly: action == "cleanup", specs: specs, campaignDir: dir, holdActive: holdSetting == "1", workloadRun: workloadRun{h: h, repo: repo, project: project, root: root, runner: runner, commit: commit, cliHash: cliHash, sidecarHash: sidecar},
+		scope: liveInventoryScope{ProjectID: project.ProjectID, Region: project.Region, Profile: project.Profile},
+		dir:   dir, budget: budget, models: make(map[string]string), configs: make(map[string]liveScenarioPreflightConfig),
 	}
 	c.concurrency, _ = strconv.Atoi(os.Getenv(envBuildConcurrency)) // validated by loadSharedRows
 	c.ready = make(map[string]campaignImage)
@@ -116,7 +128,7 @@ func TestWorkloadCampaignAWS(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if !cfg.RequireDockerHubToken || !cfg.DockerHubTokenPresent || (spec.Row.Gated && (!p.Credentials.HuggingFace.Configured() || !cfg.HuggingFaceTokenPresent)) {
+		if action != "cleanup" && (!cfg.RequireDockerHubToken || !cfg.DockerHubTokenPresent || (spec.Row.Gated && (!p.Credentials.HuggingFace.Configured() || !cfg.HuggingFaceTokenPresent))) {
 			t.Fatal("campaign credential requirements not met")
 		}
 		if cfg.ExpectedAccountID != project.AccountID || cfg.ExpectedProfile != project.Profile || cfg.ExpectedRegion != project.Region || cfg.ExpectedProjectName != project.Name {
@@ -141,10 +153,21 @@ func TestWorkloadCampaignAWS(t *testing.T) {
 		}
 		t.Setenv(EnvE2EAWSWorkloadEvidence, c.dir)
 		t.Logf("Continuation evidence %s", c.dir)
-		if err := c.restoreImages(p, s, specs, *prior.Pause); err != nil {
+		if terminalShell(s) && (action != "cleanup" || prior.Pause.Reason != saveCleanup || prior.Pause.Change == nil) {
+			t.Fatal("deleted bootstrap permits final inventory only")
+		}
+		if prior.Pause.Change != nil {
+			if err := c.restoreChange(handoff, p, s, prior.Pause, action == "cleanup"); err != nil {
+				t.Fatalf("Transition recovery refused. Check live costs and inventory. %v", err)
+			}
+		} else if prior.Pause.Active != nil {
+			if err := c.restoreActive(handoff, p, s, specs, prior.Pause, action == "cleanup"); err != nil {
+				t.Fatalf("Active continuation refused. Check project exposure and ongoing charges. %v", err)
+			}
+		} else if err := c.restoreImages(p, s, specs, *prior.Pause); err != nil {
 			t.Fatal(err)
 		}
-		if action == "resume" || action == "recover" {
+		if prior.Pause.Change == nil && prior.Pause.Active == nil && (action == "resume" || action == "recover") {
 			started := time.Now()
 			if err := c.verifyResume(handoff, prior.Pause); err != nil {
 				t.Fatalf("Continuation refused. Project remains billable. Verify inventory and recovery status. %v", err)
@@ -162,13 +185,18 @@ func TestWorkloadCampaignAWS(t *testing.T) {
 		}
 		previous = &prior
 	}
-	if action != "resume" && action != "recover" {
+	if action == "" || (action == "cleanup" && previous.Pause.Active == nil && previous.Pause.Change == nil) {
 		if err := c.preflight(handoff, c.base); err != nil {
 			t.Fatal(err)
 		}
 	}
-	if previous != nil {
-		binding, err := campaignBinding(project, dir)
+	if previous != nil && previous.Pause.Change != nil {
+		nowP, nowS, readErr := c.read()
+		if readErr != nil || activeDigest([]any{nowP, nowS}) != activeDigest([]any{p, s}) {
+			t.Fatal("transition files changed during handoff")
+		}
+	} else if previous != nil {
+		binding, err := c.boundFiles(dir, previous.Pause.Active)
 		if err != nil || binding != previous.Pause.Binding {
 			t.Fatal("paused project changed during preflight")
 		}
@@ -177,7 +205,7 @@ func TestWorkloadCampaignAWS(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Logf("campaign source=%s CLI sha256=%s sidecar sha256=%s manifest=%s", strings.TrimSpace(string(commit)), cliHash, sidecar, specs[0].ManifestSHA256)
-	actions := campaignActions{
+	actions := campaignActions{owner: &c,
 		snapshot: func(reason string) (*campaignPause, error) {
 			cp, err := c.localSavepoint(dir, reason)
 			if err != nil {
@@ -216,6 +244,14 @@ func TestWorkloadCampaignAWS(t *testing.T) {
 }
 
 type sharedWorkloadProject struct {
+	change        *campaignPause
+	specs         []workloadMatrixSpec
+	cleanupOnly   bool
+	disableActive bool
+	campaignDir   string
+	holdActive    bool
+	active        *campaignActive
+	publish       func(*campaignPause) error
 	workloadRun
 	concurrency, ceiling           int
 	ready                          map[string]campaignImage
@@ -237,7 +273,7 @@ func (c *sharedWorkloadProject) read() (plan.Project, state.Project, error) {
 		return p, state.Project{}, fmt.Errorf("read campaign plan")
 	}
 	s, err := c.repo.ReadState()
-	if err != nil || p.ID != c.project.ProjectID || s.ID != p.ID || p.Name != c.project.Name || s.Name != p.Name || s.Provider.AWS == nil || s.Provider.AWS.AccountID != c.project.AccountID || s.Provider.AWS.Region != c.project.Region || p.OnDeploy != "" {
+	if err != nil || p.ID != c.project.ProjectID || s.ID != p.ID || p.Name != c.project.Name || s.Name != p.Name || s.Provider.AWS == nil || s.Provider.AWS.AccountID != c.project.AccountID || s.Provider.AWS.Region != c.project.Region || (p.OnDeploy != "" && !(c.cleanupOnly && p.OnDeploy == common.ActionDelete)) {
 		return p, s, fmt.Errorf("campaign project identity or intent changed")
 	}
 	return p, s, nil
@@ -280,18 +316,58 @@ func (c *sharedWorkloadProject) setup(ctx context.Context) error {
 	if err := requireAppliedGVTQuota(ctx, c.runner, c.scope, c.ceiling); err != nil {
 		return err
 	}
-	// Network edge add also plans the foundation. Project storage, credentials
-	// and runtime caches are managed by deploy as their consumers appear.
-	if c.h.RunLiveContext(ctx, "network", "edge", "add", "--nat-mode", "single").ExitCode != 0 {
-		return fmt.Errorf("plan shared network")
-	}
-	if err := c.preflight(ctx, c.base); err != nil {
+	p, s, err := c.read()
+	if err != nil {
 		return err
 	}
-	if c.h.RunLiveContextAttached(ctx, "deploy", "--yes", "--wait-services").ExitCode != 0 {
-		return fmt.Errorf("provision shared network")
+	if !p.Network.Edge.Enabled {
+		if err := validateCampaignStart(p, s); err != nil {
+			return err
+		}
+		cp, e := c.newChange(saveSetup, "network edit")
+		if e != nil {
+			return e
+		}
+		if err := c.recordChange(cp, "network edit"); err != nil {
+			return err
+		}
+		if c.h.RunLiveContext(ctx, "network", "edge", "add", "--nat-mode", "single").ExitCode != 0 {
+			return fmt.Errorf("plan shared network")
+		}
 	}
-	return c.verifyBaseline(ctx)
+	cp, err := c.newChange(saveSetup, "network planned")
+	if err != nil {
+		return err
+	}
+	if err := c.recordChange(cp, "network planned"); err != nil {
+		return err
+	}
+	if err := c.preflight(ctx, c.base); err != nil {
+		if c.holdActive && errors.Is(err, errCampaignSSO) {
+			return errActiveExpired
+		}
+		return err
+	}
+	if _, settled := c.idleBaseline(p, s); settled != nil {
+		if err := c.recordChange(cp, "network submitted"); err != nil {
+			return err
+		}
+		result := c.h.RunLiveContextAttached(ctx, "deploy", "--yes", "--wait-services")
+		if result.ExitCode != 0 {
+			if c.holdActive && campaignSSOFailure(result) {
+				return errActiveExpired
+			}
+			return fmt.Errorf("provision shared network")
+		}
+	}
+	if err := c.recordChange(cp, "network settled"); err != nil {
+		return err
+	}
+	err = c.verifyBaseline(ctx)
+	if c.holdActive && (errors.Is(err, errReadExpired) || errors.Is(err, errCampaignSSO)) {
+		return errActiveExpired
+	}
+	return err
 }
 
 func campaignImageArgs(spec workloadMatrixSpec) []string {
@@ -309,7 +385,20 @@ func (c *sharedWorkloadProject) row(ctx context.Context, spec workloadMatrixSpec
 		return "BLOCKED", err
 	}
 	c.h.t.Setenv(EnvE2EAWSWorkloadEvidence, dir)
+	if c.change != nil && c.change.Reason == saveRemoval {
+		if err := c.finishRemoval(ctx, spec, dir); err != nil {
+			if c.holdActive && (errors.Is(err, errReadExpired) || errors.Is(err, errActiveExpired)) {
+				return "IN PROGRESS", errActiveExpired
+			}
+			return "BLOCKED", err
+		}
+		c.change = nil
+		return "PASS", nil
+	}
 	c.rowStarted = time.Now().UTC()
+	if c.active != nil {
+		c.rowStarted = c.active.Started
+	}
 	cfg := c.configs[spec.Row.ID]
 	p, st, err := c.read()
 	if err != nil || c.verifyImages(p, st) != nil {
@@ -325,20 +414,19 @@ func (c *sharedWorkloadProject) row(ctx context.Context, spec workloadMatrixSpec
 		return "BLOCKED", fmt.Errorf("no approved image for service")
 	}
 	results, err := c.executeRow(ctx, spec, c.budget, cfg, dir, image, false, c)
+	if errors.Is(err, errActiveExpired) {
+		return "IN PROGRESS", err
+	}
 	return campaignRowOutcome(results, err)
 }
 
 func (c *sharedWorkloadProject) teardown(ctx context.Context) error {
-	owned, err := loadLiveAWSProject(c.project.Dir, c.project.ProjectID)
+	owned, err := campaignProjectForCleanup(c.project.Dir, c.project.ProjectID)
 	if err != nil || owned != c.project {
 		return fmt.Errorf("teardown identity changed, verify the approved project before recovery")
 	}
-	var generatorErr error
-	if c.generator != nil {
-		generatorErr = c.generator.cleanupAndRevoke(ctx)
+	if err := c.checkReadAccess(ctx); err != nil {
+		return err
 	}
-	// All settled row resources have already been checked by exact identity.
-	// For partial failures use the project audit and scoped dry-run discovery.
-	err = cleanupWorkloadProject(ctx, c.h, c.repo, c.runner, c.scope, c.project.AccountID, concurrentImageIdentity{}, concurrentServiceIdentity{})
-	return errors.Join(generatorErr, err, c.verifyFinalInventory(ctx))
+	return errors.Join(c.finishTeardown(ctx), c.verifyFinalInventory(ctx))
 }

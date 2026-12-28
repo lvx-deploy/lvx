@@ -110,6 +110,8 @@ func lockCampaignProject(dir string) (*os.File, error) {
 // Keep the resume token inside the atomically replaced campaign result.
 // No local profiles, credentials, environment dumps or serialized projects.
 type campaignPause struct {
+	Change          *campaignChange `json:",omitempty"`
+	Active          *campaignActive `json:",omitempty"`
 	Reason          string
 	At              time.Time
 	Built           int      // Remaining AMIs, subject to live verification on every continuation.
@@ -154,7 +156,7 @@ func (c *sharedWorkloadProject) readPause(dir string, specs []workloadMatrixSpec
 	}
 	if r.Savepoint != nil {
 		switch r.Savepoint.Reason {
-		case saveNetwork, saveStage, saveImages, saveVerified, saveReset:
+		case saveNetwork, saveStage, saveImages, saveVerified, saveReset, saveBuildWatch, saveServiceWatch, saveService, saveSetup, saveRemoval, saveCleanup:
 		default:
 			return r, fmt.Errorf("unexpected recovery boundary")
 		}
@@ -163,13 +165,19 @@ func (c *sharedWorkloadProject) readPause(dir string, specs []workloadMatrixSpec
 		}
 		// Normalize only the in-memory copy. Never promote a savepoint on disk.
 		r.Pause, r.Savepoint = r.Savepoint, nil
-	} else if action == "recover" {
+	} else if action == "recover" || r.Pause.Active != nil || r.Pause.Change != nil {
 		return r, fmt.Errorf("use resume for an idle pause")
 	}
 	cp := r.Pause
-	binding, err := campaignBinding(c.project, dir)
-	if err != nil || binding != cp.Binding || cp.NAT == "" || cp.Built < 0 || cp.Built > len(specs) ||
-		r.Setup != "PASS" || r.Teardown != "NOT RUN" || len(r.Rows) != len(specs) ||
+	if cp.Change == nil {
+		binding, err := c.boundFiles(dir, cp.Active)
+		if err != nil || binding != cp.Binding || cp.NAT == "" || r.Setup != "PASS" || r.Teardown != "NOT RUN" {
+			return r, fmt.Errorf("paused candidate, project or build settings changed")
+		}
+	} else if cp.Reason == saveCleanup && action != "cleanup" {
+		return r, fmt.Errorf("teardown can only continue with cleanup")
+	}
+	if cp.Built < 0 || cp.Built > len(specs) || len(r.Rows) != len(specs) ||
 		r.Commit != strings.TrimSpace(string(c.commit)) || r.ManifestSHA256 != specs[0].ManifestSHA256 ||
 		r.CLIHash != c.cliHash || r.SidecarHash != c.sidecarHash || r.BuildConcurrency != c.concurrency {
 		return r, fmt.Errorf("paused candidate, project or build settings changed")
@@ -197,8 +205,14 @@ func (c *sharedWorkloadProject) readPause(dir string, specs []workloadMatrixSpec
 // A blocked reset still needs the full live baseline check on resume.
 func validatePauseHistory(r campaignResult, specs []workloadMatrixSpec) error {
 	cp := r.Pause
+	if cp != nil && cp.Change != nil {
+		return validateChangeHistory(r, specs)
+	}
 	if cp == nil || len(r.Rows) != len(specs) || cp.Served < 0 || cp.Served > len(specs) || cp.Built < 0 || cp.Built > len(specs)-cp.Served {
 		return fmt.Errorf("invalid retained row counts")
+	}
+	if cp.Active != nil || cp.Reason == saveBuildWatch || cp.Reason == saveServiceWatch || cp.Reason == saveService {
+		return validateActiveHistory(r, specs)
 	}
 	if cp.Built == 0 && cp.Reason != saveNetwork && cp.Reason != saveStage && cp.Reason != saveReset && cp.Reason != pauseResetSSO {
 		return fmt.Errorf("missing retained image")
@@ -362,6 +376,11 @@ func (c *sharedWorkloadProject) verifyIdleInventory(ctx context.Context) error {
 			return fmt.Errorf("cannot verify idle inventory with %s", args[1])
 		}
 	}
+	return c.verifyArtifacts(ctx)
+}
+
+func (c *sharedWorkloadProject) verifyArtifacts(ctx context.Context) error {
+	tag := "Name=tag:" + awstags.KeyProjectID + ",Values=" + c.scope.ProjectID
 	images, err := c.query(ctx, "ec2", "describe-images", "--owners", "self", "--filters", tag, "--query", "Images[].ImageId")
 	if err != nil || !c.matchArtifacts(images, false) {
 		return fmt.Errorf("retained AMI inventory differs")

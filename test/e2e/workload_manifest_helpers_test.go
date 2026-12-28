@@ -255,14 +255,7 @@ func assembleWorkloadChecks(row workloadMatrixRow, base, extra []workloadStep) [
 	for _, step := range append(append([]workloadStep{}, base...), extra...) {
 		byName[step.Name] = step
 	}
-	names := []string{"authenticated API and streaming", "usage and privacy schema", "initial CUDA startup", "context boundary", "initial operational privacy and execution dtype", "settled no-op"}
-	if row.ReasoningProbe {
-		names = append(names, "reasoning API")
-	}
-	if row.MediaProbe {
-		names = append(names, "text-only media rejection and no fetch")
-	}
-	names = append(names, "regional workload measurement", "two-instance overlap", "key rate limit and restoration", "key rotation", "scale to zero and restore", "replacement operational privacy and execution dtype")
+	names := append(compatibilityNames(row), "key rate limit and restoration", "key rotation", "scale to zero and restore", "replacement operational privacy and execution dtype")
 	out := make([]workloadStep, 0, len(names))
 	for _, name := range names {
 		step, ok := byName[name]
@@ -272,4 +265,15 @@ func assembleWorkloadChecks(row workloadMatrixRow, base, extra []workloadStep) [
 		out = append(out, step)
 	}
 	return out
+}
+
+func compatibilityNames(row workloadMatrixRow) []string {
+	names := []string{"authenticated API and streaming", "usage and privacy schema", "initial CUDA startup", "context boundary", "initial operational privacy and execution dtype", "settled no-op"}
+	if row.ReasoningProbe {
+		names = append(names, "reasoning API")
+	}
+	if row.MediaProbe {
+		names = append(names, "text-only media rejection and no fetch")
+	}
+	return append(names, "regional workload measurement", "two-instance overlap")
 }
