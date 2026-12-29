@@ -158,10 +158,10 @@ func capacityBaseline(p plan.Project, s state.Project, images []plan.Image) (pla
 // contain verified AMIs and explicitly staged shared weights.
 func (c *sharedWorkloadProject) restoreCapacity(p plan.Project, s state.Project, cp *campaignPause) error {
 	n := len(p.Images) - cp.Built
-	if n != cp.Pending || n < 1 || n > min(2, c.concurrency) || cp.Built < 0 || cp.Built+n > len(c.specs) || cp.Served != 0 {
+	if n != cp.Pending || n < 1 || n > min(2, c.concurrency) || cp.Built < 0 || cp.Served < 0 || cp.Served+cp.Built+n > len(c.specs) || (cp.Served != 0 && !c.pipeline) {
 		return fmt.Errorf("invalid capacity checkpoint size")
 	}
-	batch := c.specs[cp.Built : cp.Built+n]
+	batch := c.specs[cp.Served+cp.Built : cp.Served+cp.Built+n]
 	var images []plan.Image
 	for _, spec := range batch {
 		for _, img := range p.Images {
@@ -250,7 +250,7 @@ func (c *sharedWorkloadProject) capacityCheckpoint(ctx context.Context) (*campai
 	if err != nil || (c.capacity.binding != "" && binding != c.capacity.binding) {
 		return nil, fmt.Errorf("capacity project changed")
 	}
-	cp := &campaignPause{Reason: saveCapacity, Pending: len(c.capacity.images), At: time.Now().UTC(), NAT: c.baseline.nat, Built: len(c.ready), Binding: binding, CacheRepository: c.cacheRepository}
+	cp := &campaignPause{Reason: saveCapacity, Served: c.served, Pending: len(c.capacity.images), At: time.Now().UTC(), NAT: c.baseline.nat, Built: len(c.ready), Binding: binding, CacheRepository: c.cacheRepository}
 	p, s, err := c.read()
 	if err != nil {
 		return nil, err

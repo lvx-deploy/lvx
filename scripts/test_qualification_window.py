@@ -59,6 +59,21 @@ class WorkWindowTests(unittest.TestCase):
             window.check({window.PREFIX + k: v for k, v in self.settings.items()})
         return output.getvalue()
 
+    def test_optional_limits(self):
+        self.settings["UNCAPPED"] = "1"
+        with self.assertRaises(ValueError):
+            self.check()
+        del self.settings["CEILING_USD"]
+        self.assertIn("No spending ceiling", self.check())
+        del self.settings["DEADLINE_UTC"]
+        with self.assertRaises(ValueError):
+            self.check()
+        del self.settings["APPROVED_MINUTES"]
+        self.assertIn("No work deadline", self.check())
+        self.settings["UNCAPPED"] = "yes"
+        with self.assertRaises(ValueError):
+            self.check()
+
     def test_full_window_and_reserve(self):
         report = self.check()
         for token in ("420 minutes", "120 minutes", "$10.00", "$49.50", "ceiling $50", "8m 34s extra"):

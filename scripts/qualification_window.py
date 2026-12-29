@@ -40,6 +40,19 @@ def check(env):
     budget = dict(Started=started, FixedEnvelopeCents=number("FIXED_CENTS", 1000000),
                   HourlyEnvelopeCents=number("HOURLY_CENTS", 1000000),
                   CleanupReserveCents=number("RESERVE_CENTS", 1000000))
+    uncapped = env.get(PREFIX + "UNCAPPED", "")
+    if uncapped not in ("", "1") or (uncapped and env.get(PREFIX + "CEILING_USD")):
+        raise ValueError("Choose a spending ceiling or explicit UNCAPPED=1")
+    if uncapped:
+        now = datetime.now(timezone.utc)
+        if not completion and utc(deadline) - utc(started) != timedelta(minutes=number("APPROVED_MINUTES", 1440)):
+            raise ValueError("Configured window differs from the approved duration")
+        if now < utc(started) or (not completion and now >= utc(deadline)):
+            raise ValueError("Work window is not active")
+        mode = "No work deadline. Use go test -timeout 0." if completion else f"Deadline {deadline}."
+        print(f"{mode} No spending ceiling. Cleanup {cleanup} minutes. "
+              f"Maximum hourly estimate ${budget['HourlyEnvelopeCents']/100:.2f}.")
+        return
     ceiling = number("CEILING_USD", 10000)
     available = ceiling * 100 - budget["FixedEnvelopeCents"] - budget["CleanupReserveCents"]
     if available <= 1:
@@ -92,6 +105,13 @@ def checkpoint_status(directory):
             or info.st_mode & 0o077 or info.st_size > 1 << 20):
         raise ValueError("Unsafe campaign record")
     campaign = json.loads(path.read_text(encoding="utf-8"))
+    rows = campaign.get("Rows") or []
+    if rows:
+        print(f"Service rows passed {sum(r['Status'] == 'PASS' for r in rows)} of {len(rows)}.")
+    if campaign.get("Teardown") == "NOT RUN" and not campaign.get("Pause"):
+        age = int((datetime.now(timezone.utc).timestamp() - info.st_mtime) // 60)
+        if age >= 30:
+            print(f"No recorded progress for {age} minutes. Check the active operation and AWS access.")
     if campaign.get("Pause"):
         print("Verified idle pause. Infrastructure charges continue.")
         return
@@ -120,6 +140,8 @@ def checkpoint_status(directory):
     if not active:
         print("Saved project boundary. Verify resources before recovery.")
         return
+    if active.get("Prefetch"):
+        print("A queued image worker may be billing alongside the service. Verify both before recovery.")
     if active.get("Build"):
         print("Image watch saved. Build workers may be billing.")
     else:
@@ -148,13 +170,37 @@ def checkpoint_status(directory):
     print("Confirm the runner has stopped before recovery or cleanup.")
 
 
+def expired(record):
+    return (not record["Active"] or
+            (not (record["Initial"].get("Uncapped") and record["Initial"]["Completion"])
+             and datetime.now(timezone.utc) >= utc(record["Deadline"])))
+
+
 def control(args, record):
-    if not record["Active"] or datetime.now(timezone.utc) >= utc(record["Deadline"]):
+    if expired(record):
         raise ValueError("Work window has closed")
     if record["Requested"] and not (args.command == "abort" and record["Requested"] == "pause"):
         raise ValueError("A stop has already been requested")
     request = dict(Action=args.command, Previous=record["Deadline"], Approve=True)
-    if args.command == "extend":
+    if args.command == "raise":
+        initial = record["Initial"]
+        old = record["CeilingCents"]
+        if initial.get("Uncapped") or not old < args.usd * 100 <= 1000000:
+            raise ValueError("Choose a larger finite spending ceiling up to $10000")
+        print(f"Proposed total ceiling ${old/100:.2f} to ${args.usd}.")
+        if initial["Completion"]:
+            available = args.usd*100 - initial["FixedEnvelopeCents"] - initial["CleanupReserveCents"]
+            until = utc(initial["Started"]) + timedelta(seconds=(available-1)*3600//initial["HourlyEnvelopeCents"])
+            if record["Outer"] != "0001-01-01T00:00:00Z" and until + timedelta(minutes=record["CleanupMinutes"]) > datetime.fromisoformat(record["Outer"].replace("Z", "+00:00")):
+                raise ValueError("Test timeout cannot cover that increase and cleanup")
+            print(f"Proposed spending cutoff {until.isoformat()}.")
+        else:
+            print("Explicit work deadline stays unchanged.")
+        if not args.approve:
+            print("Preview only. After explicit approval, repeat with --approve and --run-id.")
+            return
+        request.update(PreviousCents=old, CeilingCents=args.usd*100)
+    elif args.command == "extend":
         if record["Initial"]["Completion"] or not utc(record["Deadline"]) < utc(args.until) <= utc(record["Latest"]):
             raise ValueError("Choose a later explicit deadline within the displayed limit")
         cost = estimate(record["Initial"], args.until)
@@ -187,6 +233,11 @@ def control(args, record):
         else:
             print("Abort requested. Wait for teardown and verify final inventory.")
         return
+    if args.command == "raise":
+        if updated["RunID"] != args.run_id or updated["CeilingCents"] != request["CeilingCents"]:
+            raise ValueError("Check the runner's spending approval record")
+        print(f"Runner confirmed the new total ceiling ${args.usd}.")
+        return
     if updated["RunID"] != args.run_id or not any(
             item["Previous"] == request["Previous"] and item["Until"] == args.until
             for item in updated["Changes"]):
@@ -197,7 +248,7 @@ def control(args, record):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     commands = parser.add_subparsers(dest="command", required=True)
-    commands.add_parser("check", help="Verify the exported finite work budget before bootstrap")
+    commands.add_parser("check", help="Verify the exported qualification limits before bootstrap")
     status = commands.add_parser("status", help="Read this invocation's recorded limits")
     extension = commands.add_parser("extend", help="Preview or approve a new work deadline")
     abort = commands.add_parser("abort", help="Cancel work and start full project teardown")
@@ -206,7 +257,11 @@ def main():
         command.add_argument("--run-id", required=True, help="Exact ID from status")
     pause.add_argument("--approve-idle-charges", action="store_true", required=True,
                        help="Confirm approval for continuing charges until resume or cleanup")
-    for command in (status, extension, abort, pause):
+    increase = commands.add_parser("raise", help="Preview or approve a higher total dollar ceiling")
+    increase.add_argument("--usd", type=int, required=True)
+    increase.add_argument("--run-id")
+    increase.add_argument("--approve", action="store_true")
+    for command in (status, extension, abort, pause, increase):
         command.add_argument("directory", type=Path, help="Invocation evidence directory")
     extension.add_argument("--until", required=True, help="New UTC deadline")
     extension.add_argument("--run-id")
@@ -219,19 +274,31 @@ def main():
         record = read_record(args.directory)
         initial = record["Initial"]
         print(f"Run {record['RunID']}  Cleanup {record['CleanupMinutes']} min")
-        if initial["Completion"]:
+        if initial.get("Uncapped"):
+            print("No spending ceiling.")
+        if initial["Completion"] and initial.get("Uncapped"):
+            print("No work deadline.")
+        elif initial["Completion"]:
             print(f"Run to completion. Estimated spending cutoff {record['Deadline']}.")
         else:
             print(f"Deadline {record['Deadline']}  Latest allowed {record['Latest']}")
-        print(f"Estimate through cutoff including cleanup ${estimate(initial, record['Deadline'])/100:.2f}, "
-              f"ceiling ${initial['CeilingCents']/100:.2f}.")
+        if not initial.get("Uncapped"):
+            ceiling = record.get("CeilingCents", initial["CeilingCents"])
+            print(f"Estimate through cutoff including cleanup ${estimate(initial, record['Deadline'])/100:.2f}, "
+                  f"ceiling ${ceiling/100:.2f}.")
+        if record["Active"]:
+            now = datetime.now(timezone.utc).replace(microsecond=0)
+            if now >= utc(initial["Started"]):
+                estimate_now = estimate(initial, now.strftime("%Y-%m-%dT%H:%M:%SZ"))
+                print(f"Elapsed estimate including fixed costs and cleanup ${estimate_now/100:.2f}. "
+                      "This uses peak rates throughout.")
         if record["Requested"]:
             print(f"Requested {record['Requested']} at {record['RequestedAt']}. Check the final result.")
         if args.command == "status":
             checkpoint_status(args.directory)
         if args.command != "status":
             control(args, record)
-        elif not record["Active"] or utc(record["Deadline"]) <= datetime.now(timezone.utc):
+        elif expired(record):
             print("Work window closed.")
         elif record["CanPause"]:
             print("A pause can be requested at the next verified idle checkpoint.")

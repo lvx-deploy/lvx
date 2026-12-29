@@ -50,7 +50,7 @@ func TestInferenceRecoveryAWS(t *testing.T) {
 func validateRecoveryScope(s workloadMatrixSpec, b workloadBudget) error {
 	if s.Row.ID != "general-g6" || s.Campaign.RuntimeVersion != "v0.34.0" || s.Row.InstanceType != "g6.2xlarge" ||
 		s.Row.MaxNumSeqs != 128 || s.MaxGPUInstances != 1 || s.MaxGVTvCPUs != 8 ||
-		b.Completion || b.CeilingCents > 5000 || b.CleanupReserveCents < 1000 || b.HourlyEnvelopeCents < 300 || b.FixedEnvelopeCents < 1500 ||
+		b.Uncapped || b.Completion || b.CeilingCents > 5000 || b.CleanupReserveCents < 1000 || b.HourlyEnvelopeCents < 300 || b.FixedEnvelopeCents < 1500 ||
 		b.WorkDeadline.Sub(b.Started) > 8*time.Hour || s.CleanupTimeout != 2*time.Hour {
 		return fmt.Errorf("recovery requires the reviewed single-GPU general-g6 case and bounded work and cleanup windows")
 	}

@@ -50,6 +50,7 @@ var (
 // Only the current invocation may publish an active point. Never persist key
 // material, client IPs, prompts, generated text or arbitrary command output.
 type campaignActive struct {
+	Prefetch      *campaignActive `json:",omitempty"`
 	Media         *mediaProgress
 	Scale         *overlapProgress
 	Row           string
@@ -63,6 +64,13 @@ type campaignActive struct {
 	Benchmark     *benchmarkProgress
 }
 
+func (r campaignResult) serviceReady(cp *campaignPause, total int) bool {
+	if cp.Built < 1 || cp.Served+cp.Built > total {
+		return false
+	}
+	return (cp.Built+cp.Served == total && r.Builds == "PASS") || (r.Pipeline && cp.Built+cp.Served < total && r.Builds == "IN PROGRESS")
+}
+
 func validateActiveHistory(r campaignResult, specs []workloadMatrixSpec) error {
 	cp := r.Pause
 	a := cp.Active
@@ -71,7 +79,7 @@ func validateActiveHistory(r campaignResult, specs []workloadMatrixSpec) error {
 	}
 	watch := cp.Reason == saveBuildWatch
 	if watch {
-		if a.Media != nil || a.Scale != nil || a.Watch || cp.Served != 0 || len(a.Build) < 1 || len(a.Build) > min(2, r.BuildConcurrency) || cp.Built+len(a.Build) > len(specs) || a.Row != specs[cp.Built].Row.ID || r.Builds != "IN PROGRESS" || a.ServiceHash != "" || len(a.Passed) != 0 || a.Benchmark != nil {
+		if a.Prefetch != nil || a.Media != nil || a.Scale != nil || a.Watch || (cp.Served != 0 && !r.Pipeline) || len(a.Build) < 1 || len(a.Build) > min(2, r.BuildConcurrency) || cp.Served+cp.Built+len(a.Build) > len(specs) || a.Row != specs[cp.Served+cp.Built].Row.ID || r.Builds != "IN PROGRESS" || a.ServiceHash != "" || len(a.Passed) != 0 || a.Benchmark != nil {
 			return fmt.Errorf("invalid image watch history")
 		}
 		for _, id := range a.Build {
@@ -80,11 +88,16 @@ func validateActiveHistory(r campaignResult, specs []workloadMatrixSpec) error {
 			}
 		}
 	} else {
-		if (cp.Reason != saveService && cp.Reason != saveServiceWatch) || len(a.Build) != 0 || a.ResumeChecked || len(a.ServiceHash) != 64 || cp.Built+cp.Served != len(specs) || r.Builds != "PASS" || a.Row != specs[cp.Served].Row.ID {
+		if (cp.Reason != saveService && cp.Reason != saveServiceWatch) || len(a.Build) != 0 || a.ResumeChecked || len(a.ServiceHash) != 64 || !r.serviceReady(cp, len(specs)) || a.Row != specs[cp.Served].Row.ID {
 			return fmt.Errorf("invalid active service history")
 		}
 		if (cp.Reason == saveServiceWatch) != a.Watch || (a.Watch && (len(a.Passed) > 0 || a.Benchmark != nil)) {
 			return fmt.Errorf("unfinished startup cannot have results")
+		}
+		if a.Prefetch != nil {
+			if err := validatePrefetch(r, specs, cp); err != nil {
+				return err
+			}
 		}
 		if err := a.validatePrefix(specs[cp.Served].Row); err != nil {
 			return err
@@ -159,7 +172,7 @@ func (c *sharedWorkloadProject) boundFiles(dir string, a *campaignActive) (strin
 	if err != nil || a == nil {
 		return binding, err
 	}
-	if len(a.Build) == 0 && !a.Watch && a.Scale == nil {
+	if len(a.Build) == 0 && !a.Watch && a.Scale == nil && a.Prefetch == nil {
 		return activeDigest([]any{binding, a}), nil
 	}
 	p, s, err := c.read()
@@ -175,10 +188,14 @@ func watchBinding(project liveAWSProject, dir string, p plan.Project, s state.Pr
 	s.Meta.UpdatedAt = nil
 	s.Images = slices.Clone(s.Images)
 	s.Models = slices.Clone(s.Models)
-	if len(a.Build) > 0 {
+	workers := a.Build
+	if a.Prefetch != nil {
+		workers = a.Prefetch.Build
+	}
+	if len(workers) > 0 {
 		for i := range s.Images {
 			img := &s.Images[i]
-			if slices.ContainsFunc(a.Build, func(w concurrentImageIdentity) bool { return img.ID == w.ImageID }) {
+			if slices.ContainsFunc(workers, func(w concurrentImageIdentity) bool { return img.ID == w.ImageID }) {
 				img.Build.Progress = common.StagingProgress{}
 				img.Build.Phase = ""
 				img.Build.UpdatedAt = nil
@@ -250,7 +267,7 @@ func (c *sharedWorkloadProject) restoreActive(ctx context.Context, p plan.Projec
 		return err
 	}
 	if !cleanup {
-		if a.Watch || a.Scale != nil || len(a.Build) > 0 {
+		if a.Watch || a.Scale != nil || len(a.Build) > 0 || a.Prefetch != nil {
 			// A resumed watch schedules no new workers. Strictly check the
 			// frozen CLI without charging existing GPUs against quota twice.
 			result := liveCandidatePreflightRunner(c.h)(ctx)
@@ -268,7 +285,17 @@ func (c *sharedWorkloadProject) restoreActive(ctx context.Context, p plan.Projec
 		if len(p.Images) != cp.Built+len(a.Build) || len(s.Images) != len(p.Images) || len(p.Services)+len(s.Services)+len(p.Endpoints)+len(p.Keys)+len(s.Endpoints)+len(s.Keys) != 0 {
 			return fmt.Errorf("unexpected workload in image recovery")
 		}
-		for i, spec := range specs[:len(p.Images)] {
+		for _, spec := range specs[:cp.Served] {
+			for _, m := range p.Models {
+				if m.Resolved != nil && m.Resolved.Source.HFRepoID()+":"+m.Resolved.Source.HFRevision() == campaignPin(spec) {
+					c.models[campaignPin(spec)] = m.ID
+				}
+			}
+			if c.models[campaignPin(spec)] == "" {
+				return fmt.Errorf("missing previously staged model")
+			}
+		}
+		for i, spec := range specs[cp.Served : cp.Served+len(p.Images)] {
 			j := slices.IndexFunc(p.Images, func(img plan.Image) bool { return img.Name == "qual-"+spec.Row.ID })
 			if j < 0 {
 				return fmt.Errorf("missing pinned build")
@@ -316,11 +343,24 @@ func (c *sharedWorkloadProject) restoreActive(ctx context.Context, p plan.Projec
 	bp, bs := p, s
 	bp.Services, bp.Endpoints, bp.Keys = nil, nil, nil
 	bs.Services, bs.Endpoints, bs.Keys, bs.ActiveDeployment = nil, nil, nil, nil
+	if a.Prefetch != nil {
+		if err := verifyWatchSession(p, s, a.Prefetch); err != nil {
+			return err
+		}
+		bp, bs, _, err = splitPrefetch(bp, bs, a.Prefetch, specs[cp.Served+cp.Built], cp.Built, specs[:cp.Served])
+		if err != nil {
+			return err
+		}
+	}
 	if err := c.restoreImages(bp, bs, specs, *cp); err != nil {
 		return err
 	}
-	if err := c.verifyArtifacts(ctx); err != nil {
-		return err
+	// A detached worker can already own an AMI. Verify the complete inventory
+	// after the watch reconciles it, before issuing more service work.
+	if a.Prefetch == nil {
+		if err := c.verifyArtifacts(ctx); err != nil {
+			return err
+		}
 	}
 	if err := verifyWorkloadSidecar(ctx, c.runner, c.scope, c.repo, c.sidecarHash, c.h.t.TempDir()); err != nil {
 		return err
@@ -340,7 +380,11 @@ func (c *sharedWorkloadProject) restoreActive(ctx context.Context, p plan.Projec
 		_, err := c.recoverFleet(ctx, s, graph)
 		return err
 	}
-	if cp.Reason == saveServiceWatch {
+	if a.Prefetch != nil {
+		if err := c.verifySharedInventory(ctx, c.baseline); err != nil {
+			return err
+		}
+	} else if cp.Reason == saveServiceWatch {
 		if err := verifyWatchSession(p, s, a); err != nil {
 			return err
 		}
@@ -359,6 +403,16 @@ func (c *sharedWorkloadProject) restoreActive(ctx context.Context, p plan.Projec
 	want := slices.Clone(id.InstanceIDs)
 	if c.generator != nil && c.generator.instanceID != "" {
 		want = append(want, c.generator.instanceID)
+	}
+	if a.Prefetch != nil {
+		// The worker may have terminated while the controller was offline.
+		got, err := c.activeInstances(ctx)
+		if err != nil {
+			return err
+		}
+		if slices.Contains(got, a.Prefetch.Build[0].WorkerInstance) {
+			want = append(want, a.Prefetch.Build[0].WorkerInstance)
+		}
 	}
 	return c.verifyActiveInstances(ctx, want)
 }

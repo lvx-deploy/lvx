@@ -47,6 +47,7 @@ var (
 type liveScenarioPreflightConfig struct {
 	// Only the campaign runner supplies the exact pending image IDs and types.
 	BuildTypes              map[string]string
+	ServingID               string // Only an already verified single-instance service may coexist with a build.
 	RequireStagingQuota     bool
 	SourceRoot              string
 	ProjectDir              string
@@ -243,7 +244,7 @@ func runLiveScenarioPreflight(ctx context.Context, config liveScenarioPreflightC
 			return nil, err
 		}
 	}
-	gpuSummary, err := summarizeApprovedGPUPlan(planProject, stateProject, instanceType, config.BuildTypes)
+	gpuSummary, err := summarizeCampaignGPUPlan(planProject, stateProject, instanceType, config.BuildTypes, config.ServingID)
 	if err != nil {
 		return nil, err
 	}
@@ -386,7 +387,15 @@ func summarizeLiveGPUPlan(planProject plantypes.Project, stateProject state.Proj
 }
 
 func summarizeApprovedGPUPlan(planProject plantypes.Project, stateProject state.Project, requiredInstanceType string, builds map[string]string) (liveGPUPlanSummary, error) {
-	if builds != nil && (len(builds) == 0 || len(planProject.Services)+len(stateProject.Services) != 0) {
+	return summarizeCampaignGPUPlan(planProject, stateProject, requiredInstanceType, builds, "")
+}
+
+func summarizeCampaignGPUPlan(planProject plantypes.Project, stateProject state.Project, requiredInstanceType string, builds map[string]string, serving string) (liveGPUPlanSummary, error) {
+	if serving != "" {
+		if len(builds) != 1 || len(planProject.Services) != 1 || len(stateProject.Services) != 1 || planProject.Services[0].ID != serving || stateProject.Services[0].ID != serving || planProject.Services[0].OnDeploy != "" || stateProject.Services[0].Status != state.ServiceStatusActive || stateProject.ActiveDeployment != nil {
+			return liveGPUPlanSummary{}, fmt.Errorf("pipeline requires one unchanged active service")
+		}
+	} else if builds != nil && (len(builds) == 0 || len(planProject.Services)+len(stateProject.Services) != 0) {
 		return liveGPUPlanSummary{}, fmt.Errorf("build preflight requires only the approved images")
 	}
 	seen := make(map[string]bool)
@@ -462,6 +471,9 @@ func summarizeApprovedGPUPlan(planProject plantypes.Project, stateProject state.
 	}
 	if len(seen) != len(builds) {
 		return summary, fmt.Errorf("missing approved campaign build")
+	}
+	if serving != "" && (summary.ServiceInstances != 1 || summary.PendingGPUInstances != 1 || summary.ImageBuildWorkers != 1) {
+		return summary, fmt.Errorf("pipeline requires one running GPU and exactly one pending worker")
 	}
 	summary.MaximumInstances = summary.ImageBuildWorkers + summary.ServiceInstances
 	return summary, nil

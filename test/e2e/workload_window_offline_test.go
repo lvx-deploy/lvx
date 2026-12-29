@@ -80,7 +80,9 @@ func TestWorkWindowLiveOperator(t *testing.T) {
 	}
 	defer closeWindow()
 	b.window = w
+	w.mu.Lock()
 	id := w.record.RunID
+	w.mu.Unlock()
 	until := b.WorkDeadline.Add(5 * time.Minute)
 	run := func(want bool, args ...string) string {
 		t.Helper()
@@ -276,7 +278,9 @@ func TestWorkWindowOperatorControls(t *testing.T) {
 			}
 			defer closeWindow()
 			b.window = w
+			w.mu.Lock()
 			id := w.record.RunID
+			w.mu.Unlock()
 			command := func(ok bool, action string, args ...string) {
 				t.Helper()
 				cmd := exec.Command("python3", append([]string{"-B", "../../scripts/qualification_window.py", action, dir, "--run-id", id}, args...)...)
@@ -400,5 +404,103 @@ func TestWorkWindowOperatorControls(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+func TestWorkWindowOptionalLimits(t *testing.T) {
+	env := campaignEnv(t)
+	get := func(key string) string { return env[key] }
+	env[EnvE2EAWSWorkloadUncapped] = "1"
+	if _, _, err := loadSharedRows(get); err == nil {
+		t.Fatal("conflicting spending approvals")
+	}
+	delete(env, EnvE2EAWSWorkloadCeiling)
+	_, timed, err := loadSharedRows(get)
+	if err != nil || timed.Completion || timed.check(timed.WorkDeadline) == nil {
+		t.Fatal("time-only limit lost", err)
+	}
+	delete(env, EnvE2EAWSWorkloadDeadline)
+	delete(env, EnvE2EAWSWorkloadApprovedMinutes)
+	specs, b, err := loadSharedRows(get)
+	if err != nil || !b.Completion || !b.WorkDeadline.IsZero() || specs[0].Deadline != 0 || b.check(time.Now().Add(72*time.Hour)) != nil {
+		t.Fatal("unexpected total cutoff", err)
+	}
+	if _, err := windowLimit(b, time.Hour, time.Now().Add(36*time.Hour)); err == nil {
+		t.Fatal("accepted outer cutoff")
+	}
+	dir := t.TempDir()
+	if err := os.Chmod(dir, 0700); err != nil {
+		t.Fatal(err)
+	}
+	w, close, err := openWorkWindow(t.Context(), dir, b, time.Hour, time.Time{}, true, t.Logf)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer close()
+	b.window = w
+	child, stop := b.workContext(t.Context())
+	defer stop()
+	if child.Err() != nil {
+		t.Fatal("unexpected cancellation")
+	}
+	w.mu.Lock()
+	id := w.record.RunID
+	w.mu.Unlock()
+	for _, action := range []string{"status", "pause", "abort"} {
+		args := []string{"-B", "../../scripts/qualification_window.py", action, dir}
+		if action != "status" {
+			args = append(args, "--run-id", id)
+		}
+		if action == "pause" {
+			args = append(args, "--approve-idle-charges")
+		}
+		out, err := exec.Command("python3", args...).CombinedOutput()
+		if err != nil || !strings.Contains(string(out), "No work deadline.") {
+			t.Fatalf("%s: %s %v", action, out, err)
+		}
+	}
+	select {
+	case <-child.Done():
+	case <-time.After(time.Second):
+		t.Fatal("abort failed")
+	}
+}
+
+func TestWorkWindowRaise(t *testing.T) {
+	for _, completion := range []bool{false, true} {
+		b := ohioBudget()
+		b.Completion = completion
+		if completion {
+			b.WorkDeadline, _ = b.spendingLimit()
+		}
+		dir := t.TempDir()
+		if err := os.Chmod(dir, 0700); err != nil {
+			t.Fatal(err)
+		}
+		w, close, err := openWorkWindow(t.Context(), dir, b, time.Hour, time.Time{}, true, t.Logf)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer close()
+		b.window = w
+		w.mu.Lock()
+		id := w.record.RunID
+		w.mu.Unlock()
+		for _, approve := range []bool{false, true} {
+			args := []string{"-B", "../../scripts/qualification_window.py", "raise", dir, "--usd", "80"}
+			if approve {
+				args = append(args, "--run-id", id, "--approve")
+			}
+			if out, err := exec.Command("python3", args...).CombinedOutput(); err != nil {
+				t.Fatalf("%s %v", out, err)
+			}
+			live := b.current()
+			if (live.CeilingCents == 8000) != approve || live.WorkDeadline.After(b.WorkDeadline) != (completion && approve) || live.validate() != nil {
+				t.Fatalf("incorrect raised budget %+v", live)
+			}
+		}
+		if w.request(windowRequest{Action: "raise", RunID: id, Approve: true, Previous: b.current().WorkDeadline, PreviousCents: 5000, CeilingCents: 9000}) == nil {
+			t.Fatal("accepted stale approval")
+		}
 	}
 }

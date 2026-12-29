@@ -142,18 +142,20 @@ tracking issue or previous run grants no authorization.
 1. Check the [credential locator](test/qualification/runbook.md#qualification-credentials). Keep
    credentials and project files private.
 2. Follow [configuration and preflight](test/qualification/runbook.md#configure-and-preflight).
-   Select the exact manifest and [test mode](test/qualification/policy.md#qualification-modes).
-   Run the lifecycle regression in its own disposable project. For compatibility, approve an
-   ordered set of rows, a single budget and a fresh project for the
+   Select the exact manifest and [test mode](test/qualification/policy.md#qualification-modes). Run
+   the lifecycle regression in its own disposable project. For compatibility, approve a set of rows
+   in order, a spending policy and a fresh project for the
    [shared campaign](test/qualification/runbook.md#shared-compatibility-campaign).
-3. Approve one or two image workers and any shared CPU staging. Build the images in batches
-   within the GPU and vCPU ceilings. Deploy and test one service at a time.
-   [Capture results](test/qualification/runbook.md#execute-and-capture)
-   and timings for each batch and row. Verify the shared network, model pins, runtime cache and
-   exact remaining images after each reset. Keep isolated runs available for reproduction.
-4. [Verify final cleanup](test/qualification/runbook.md#cleanup-and-disposition) for each project.
-   A failed prerequisite blocks the group. Record unattempted rows as `NOT RUN`. Unverified
-   teardown leaves the campaign open.
+3. Approve worker limits and any shared CPU staging. Use automatic scheduling within the GPU and
+   vCPU ceilings. Test one service at a time after the first batch verifies. A later build can run
+   during single-instance checks. Verify worker termination before scaling.
+   [Watch the run](test/qualification/runbook.md#watch-a-qualification) in a second terminal.
+   [Capture results](test/qualification/runbook.md#execute-and-capture) and timings for each batch
+   and row. Verify the shared network, model pins, runtime cache and exact remaining images after
+   each reset. Keep isolated runs available for reproduction.
+4. [Verify final cleanup](test/qualification/runbook.md#cleanup-and-disposition) for each project. A
+   failed prerequisite blocks the group. Record unattempted rows as `NOT RUN`. Unverified teardown
+   leaves the campaign open.
 5. Update the [qualification records](test/qualification/README.md) using the
    [results template](test/qualification/result-template.md). Preserve failures, corrections, and
    cleanup exceptions. Keep raw evidence outside the checkout.

@@ -73,131 +73,129 @@ func nextCampaignBatch(rows []workloadMatrixSpec, capacity liveGVTUsage, concurr
 	return rows[:n], nil
 }
 
-func (c *sharedWorkloadProject) build(ctx context.Context, rows []workloadMatrixSpec, measure measureBuildPhase) error {
-	for len(rows) > 0 {
-		if err := c.budget.check(time.Now()); err != nil {
-			return err
+// A recovered operation already owns its exact worker set. Never resize it
+// from a new capacity sample or launch replacement workers on recovery.
+func (c *sharedWorkloadProject) admitBatch(parent context.Context, rows []workloadMatrixSpec) (int, error) {
+	ctx, cancel := context.WithTimeout(parent, 3*time.Minute)
+	defer cancel()
+	if err := c.budget.check(time.Now()); err != nil {
+		return 0, err
+	}
+	if err := c.checkReadAccess(ctx); err != nil {
+		return 0, err
+	}
+	if c.capacity != nil {
+		return len(c.capacity.images), nil
+	}
+	if c.active != nil && len(c.active.Build) > 0 {
+		return len(c.active.Build), nil
+	}
+	types := map[string]int{}
+	for _, s := range rows[:min(c.concurrency, len(rows))] {
+		types[s.Row.InstanceType]++
+	}
+	usage, err := liveGVTCapacity(ctx, c.runner, c.project, types)
+	if err != nil {
+		return 0, err
+	}
+	batch, err := nextCampaignBatch(rows, usage, c.concurrency, c.ceiling)
+	if err != nil {
+		return 0, err
+	}
+	c.h.t.Logf("Admitted %d of %d queued builds with %d of %d regional G/VT vCPUs in use", len(batch), len(rows), usage.used, c.ceiling)
+	return len(batch), nil
+}
+
+func (c *sharedWorkloadProject) build(ctx context.Context, batch []workloadMatrixSpec, measure measureBuildPhase) error {
+	var err error
+	watching := c.active != nil && len(c.active.Build) > 0
+	ids := make([]string, len(batch))
+	for i, s := range batch {
+		ids[i] = s.Row.ID
+	}
+	dir := filepath.Join(c.dir, "build-"+strings.Join(ids, "-"))
+	if err := os.Mkdir(dir, 0700); err != nil {
+		return err
+	}
+	c.h.t.Setenv(EnvE2EAWSWorkloadEvidence, dir)
+	since := time.Now().UTC()
+	if watching {
+		since = c.active.Started
+	}
+	if !watching && c.capacity == nil {
+		p, s, e := c.read()
+		if e != nil || s.Network.AWS == nil {
+			return fmt.Errorf("cannot verify shared network zones")
 		}
-		if err := c.checkReadAccess(ctx); err != nil {
-			return err
+		if e := checkQualificationZones(ctx, c.runner, c.scope.Profile, c.scope.Region, p.Network.Foundation.ZoneCount, s.Network.AWS, qualificationTypes(batch, c.concurrency)); e != nil {
+			return e
 		}
-		var batch []workloadMatrixSpec
-		var err error
-		watching := c.active != nil && len(c.active.Build) > 0
-		if c.capacity != nil {
-			batch = rows[:len(c.capacity.images)]
-		} else if watching {
-			batch = rows[:len(c.active.Build)]
-		} else {
-			types := map[string]int{}
-			for _, s := range rows[:min(c.concurrency, len(rows))] {
-				types[s.Row.InstanceType]++
-			}
-			capacity, err := liveGVTCapacity(ctx, c.runner, c.project, types)
-			if err != nil {
-				return err
-			}
-			batch, err = nextCampaignBatch(rows, capacity, c.concurrency, c.ceiling)
-			if err != nil {
-				return err
-			}
+	}
+	// Stage shared weights once so two workers cannot race on the same S3 prefix.
+	if !watching && c.capacity == nil && needsSharedStage(batch, c.models) {
+		err = measure(phaseStage, ids, func() error { return c.stage(ctx, batch[0]) })
+		if err == nil {
+			err = measure("verify staged model", ids, func() error { return c.verifyBaseline(ctx) })
 		}
-		ids := make([]string, len(batch))
-		for i, s := range batch {
-			ids[i] = s.Row.ID
-		}
-		dir := filepath.Join(c.dir, "build-"+strings.Join(ids, "-"))
-		if err := os.Mkdir(dir, 0700); err != nil {
-			return err
-		}
-		c.h.t.Setenv(EnvE2EAWSWorkloadEvidence, dir)
-		since := time.Now().UTC()
-		if watching {
-			since = c.active.Started
-		}
-		if !watching && c.capacity == nil {
-			p, s, e := c.read()
-			if e != nil || s.Network.AWS == nil {
-				return fmt.Errorf("cannot verify shared network zones")
-			}
-			if e := checkQualificationZones(ctx, c.runner, c.scope.Profile, c.scope.Region, p.Network.Foundation.ZoneCount, s.Network.AWS, qualificationTypes(batch, c.concurrency)); e != nil {
+		if err == nil {
+			if stop, e := c.budget.pauseRequested(false); e != nil {
 				return e
-			}
-		}
-		// Stage shared weights once so two workers cannot race on the same S3 prefix.
-		if !watching && c.capacity == nil && needsSharedStage(batch, c.models) {
-			err = measure(phaseStage, ids, func() error { return c.stage(ctx, batch[0]) })
-			if err == nil {
-				err = measure("verify staged model", ids, func() error { return c.verifyBaseline(ctx) })
-			}
-			if err == nil {
-				if stop, e := c.budget.pauseRequested(false); e != nil {
-					return e
-				} else if stop {
-					return errBatchDrained
-				}
-			}
-		}
-		if err == nil {
-			err = retryCapacity(func() error {
-				// Keep the last verified point on disk until the retry can actually start.
-				if c.capacity != nil {
-					if _, err := c.capacityCheckpoint(ctx); err != nil {
-						return err
-					}
-					if err := waitForCapacity(ctx, c.budget, 0); err != nil {
-						return err
-					}
-				}
-				return measure(phaseImages, ids, func() error { return c.buildBatch(ctx, batch) })
-			}, func(attempt int) error {
-				capture, cancel := context.WithTimeout(ctx, time.Minute)
-				defer cancel()
-				if err := captureWorkloadEvidence(capture, c.runner, c.scope, c.project.Dir, dir, attempt+2, "worker capacity", "", since, nil, errWorkerCapacity); err != nil {
-					return fmt.Errorf("capture capacity failure: %w", err)
-				}
-				cp, err := c.capacityCheckpoint(ctx)
-				if err != nil {
-					return err
-				}
-				if err := c.publish(cp); err != nil {
-					return err
-				}
-				return recoveryEvent(c.dir, saveCapacity, "RECORDED")
-			}, func(delay time.Duration) error {
-				c.h.t.Logf("No worker launched for %v. Retrying the same batch in %s after idle verification.", ids, delay)
-				return waitForCapacity(ctx, c.budget, delay)
-			})
-		}
-		if err == nil {
-			err = measure(phaseVerify, ids, func() error { return c.verifyBatch(ctx, batch) })
-		}
-		if errors.Is(err, errActiveExpired) {
-			return err
-		}
-		capture, cancel := context.WithTimeout(ctx, time.Minute)
-		captureErr := captureWorkloadEvidence(capture, c.runner, c.scope, c.project.Dir, dir, 1, "campaign build batch", "", since, nil, err)
-		cancel()
-		if err != nil || captureErr != nil {
-			c.h.t.Logf("Build batch stopped. Check the private checkpoint at %s.", filepath.Join(dir, "001"))
-			if captureErr != nil {
-				// Recovery repeats the log capture. Never mask an unrelated
-				// build or evidence failure with a later credential error.
-				if errors.Is(captureErr, errReadExpired) && (err == nil || errors.Is(err, errReadExpired) || errors.Is(err, errBuildSSO)) {
-					return errors.Join(err, captureErr)
-				}
-				return fmt.Errorf("build batch (%v): %w", err, captureErr)
-			}
-			return err
-		}
-		rows = rows[len(batch):]
-		if len(rows) > 0 {
-			if stop, err := c.budget.pauseRequested(false); err != nil {
-				return err
 			} else if stop {
 				return errBatchDrained
 			}
 		}
+	}
+	if err == nil {
+		err = retryCapacity(func() error {
+			// Keep the last verified point on disk until the retry can actually start.
+			if c.capacity != nil {
+				if _, err := c.capacityCheckpoint(ctx); err != nil {
+					return err
+				}
+				if err := waitForCapacity(ctx, c.budget, 0); err != nil {
+					return err
+				}
+			}
+			return measure(phaseImages, ids, func() error { return c.buildBatch(ctx, batch) })
+		}, func(attempt int) error {
+			capture, cancel := context.WithTimeout(ctx, time.Minute)
+			defer cancel()
+			if err := captureWorkloadEvidence(capture, c.runner, c.scope, c.project.Dir, dir, attempt+2, "worker capacity", "", since, nil, errWorkerCapacity); err != nil {
+				return fmt.Errorf("capture capacity failure: %w", err)
+			}
+			cp, err := c.capacityCheckpoint(ctx)
+			if err != nil {
+				return err
+			}
+			if err := c.publish(cp); err != nil {
+				return err
+			}
+			return recoveryEvent(c.dir, saveCapacity, "RECORDED")
+		}, func(delay time.Duration) error {
+			c.h.t.Logf("No worker launched for %v. Retrying the same batch in %s after idle verification.", ids, delay)
+			return waitForCapacity(ctx, c.budget, delay)
+		})
+	}
+	if err == nil {
+		err = measure(phaseVerify, ids, func() error { return c.verifyBatch(ctx, batch) })
+	}
+	if errors.Is(err, errActiveExpired) {
+		return err
+	}
+	capture, cancel := context.WithTimeout(ctx, time.Minute)
+	captureErr := captureWorkloadEvidence(capture, c.runner, c.scope, c.project.Dir, dir, 1, "campaign build batch", "", since, nil, err)
+	cancel()
+	if err != nil || captureErr != nil {
+		c.h.t.Logf("Build batch stopped. Check the private checkpoint at %s.", filepath.Join(dir, "001"))
+		if captureErr != nil {
+			// Recovery repeats the log capture. Never mask an unrelated
+			// build or evidence failure with a later credential error.
+			if errors.Is(captureErr, errReadExpired) && (err == nil || errors.Is(err, errReadExpired) || errors.Is(err, errBuildSSO)) {
+				return errors.Join(err, captureErr)
+			}
+			return fmt.Errorf("build batch (%v): %w", err, captureErr)
+		}
+		return err
 	}
 	return nil
 }
@@ -207,6 +205,8 @@ func needsSharedStage(batch []workloadMatrixSpec, models map[string]string) bool
 }
 
 func (c *sharedWorkloadProject) stage(ctx context.Context, spec workloadMatrixSpec) error {
+	ctx, cancel := context.WithTimeout(ctx, 3*time.Hour)
+	defer cancel()
 	pin := campaignPin(spec)
 	if c.h.RunLiveContext(ctx, "model", "add", pin, "--name", "qual-"+spec.Row.ID, "--yes").ExitCode != 0 {
 		return fmt.Errorf("plan shared model")

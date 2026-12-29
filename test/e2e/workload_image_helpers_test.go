@@ -40,6 +40,10 @@ func runWorkloadImageBuild(ctx context.Context, h *TestHelper, repo *repository.
 }
 
 func runWorkloadImageBatch(ctx context.Context, h *TestHelper, repo *repository.ProjectRepository, images []plan.Image, exerciseDetach bool, shared *sharedWorkloadProject, row string) ([]concurrentImageIdentity, error) {
+	return watchWorkloadImages(ctx, h, repo, images, exerciseDetach, shared, row, false)
+}
+
+func watchWorkloadImages(ctx context.Context, h *TestHelper, repo *repository.ProjectRepository, images []plan.Image, exerciseDetach bool, shared *sharedWorkloadProject, row string, detachOnly bool) ([]concurrentImageIdentity, error) {
 	if len(images) < 1 || len(images) > 2 {
 		return nil, fmt.Errorf("invalid build batch size")
 	}
@@ -55,6 +59,9 @@ func runWorkloadImageBatch(ctx context.Context, h *TestHelper, repo *repository.
 		var watch *campaignActive
 		if shared != nil {
 			watch = shared.active
+			if watch != nil && watch.ServiceHash != "" {
+				watch = watch.Prefetch
+			}
 		}
 		if watch == nil {
 			first := h.RunLiveContextDetachAfter(ctx, markers, "deploy", "--yes")
@@ -87,7 +94,7 @@ func runWorkloadImageBatch(ctx context.Context, h *TestHelper, repo *repository.
 			}
 			watch = &campaignActive{Row: row, Started: time.Now().UTC(), Build: before}
 			if shared != nil {
-				if err := shared.saveActive(saveBuildWatch, watch); err != nil {
+				if err := shared.saveWorker(watch); err != nil {
 					return nil, err
 				}
 			}
@@ -112,11 +119,17 @@ func runWorkloadImageBatch(ctx context.Context, h *TestHelper, repo *repository.
 			if shared != nil {
 				next := *watch
 				next.ResumeChecked = true
-				if err := shared.saveActive(saveBuildWatch, &next); err != nil {
+				if err := shared.saveWorker(&next); err != nil {
 					return nil, err
 				}
 			}
 		}
+	}
+	if detachOnly {
+		if shared == nil || shared.active == nil || shared.active.Prefetch == nil || !shared.active.Prefetch.ResumeChecked {
+			return nil, fmt.Errorf("missing detached worker checkpoint")
+		}
+		return detached, nil
 	}
 	result := h.RunLiveContextAttached(ctx, "deploy", "--yes", "--wait-services")
 	if result.ExitCode != 0 {

@@ -27,6 +27,7 @@ import (
 	"net"
 	"os"
 	"path/filepath"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -37,16 +38,18 @@ var errOperatorAbort = errors.New("operator requested abort and full teardown")
 // Only this invocation can accept a request. Never reload the run sheet,
 // credentials, resource limits or prices from the operator's request.
 type windowRequest struct {
-	RunID           string
-	Previous, Until time.Time
-	Approve         bool
-	Action          string
-	RetainIdle      bool
+	RunID                       string
+	Previous, Until             time.Time
+	Approve                     bool
+	Action                      string
+	RetainIdle                  bool
+	PreviousCents, CeilingCents int64
 }
 
 type windowChange struct {
 	At, Previous, Until time.Time
 	EstimateCents       int64
+	CeilingCents        int64
 }
 
 type windowRecord struct {
@@ -56,14 +59,17 @@ type windowRecord struct {
 	Requested        string
 	RequestedAt      time.Time
 	Initial          workloadBudget
+	CeilingCents     int64
+	Outer            time.Time
 	Deadline, Latest time.Time
 	CleanupMinutes   int
 	Changes          []windowChange
 }
 
-// The context has an immutable upper bound. The earlier approved cutoff has
-// its own timer, so extending it also works for already-running child contexts.
+// An outer test timeout is immutable. The approval uses a separate timer
+// so extensions reach already-running child contexts.
 type workWindow struct {
+	observer *runnerMonitor
 	mu       sync.Mutex
 	record   windowRecord
 	ctx      context.Context
@@ -79,10 +85,19 @@ func windowLimit(b workloadBudget, cleanup time.Duration, outer time.Time) (time
 		return time.Time{}, err
 	}
 	if cleanup <= 0 {
-		return time.Time{}, fmt.Errorf("extensions require a cleanup reserve and finite spending ceiling")
+		return time.Time{}, fmt.Errorf("a cleanup reserve is required")
+	}
+	if b.WorkDeadline.IsZero() {
+		if !outer.IsZero() {
+			return time.Time{}, fmt.Errorf("uncapped completion requires go test -timeout 0 to preserve cleanup")
+		}
+		return time.Time{}, nil
 	}
 	// Round down to whole seconds, just as the cost check rounds charges up.
 	seconds := (b.CeilingCents - b.FixedEnvelopeCents - b.CleanupReserveCents) * 3600 / b.HourlyEnvelopeCents
+	if b.Uncapped {
+		seconds = 86400
+	}
 	limit := b.Started.Add(time.Duration(min(seconds, 86400)) * time.Second)
 	if b.Completion {
 		limit = b.WorkDeadline // Only the budget determines the cutoff in completion mode.
@@ -98,16 +113,20 @@ func windowLimit(b workloadBudget, cleanup time.Duration, outer time.Time) (time
 }
 
 func (w *workWindow) save(record windowRecord) error {
+	return writeWindowFile(w.path, record, true)
+}
+
+func writeWindowFile(path string, record any, durable bool) error {
 	data, err := json.MarshalIndent(record, "", "  ")
 	if err != nil {
 		return err
 	}
-	f, err := os.CreateTemp(filepath.Dir(w.path), ".window-*")
+	f, err := os.CreateTemp(filepath.Dir(path), ".window-*")
 	if err != nil {
 		return err
 	}
 	defer os.Remove(f.Name())
-	if _, err = f.Write(data); err == nil {
+	if _, err = f.Write(data); err == nil && durable {
 		err = f.Sync()
 	}
 	if closeErr := f.Close(); err == nil {
@@ -116,12 +135,15 @@ func (w *workWindow) save(record windowRecord) error {
 	if err != nil {
 		return err
 	}
-	return os.Rename(f.Name(), w.path)
+	return os.Rename(f.Name(), path)
 }
 
 func (w *workWindow) arm() {
 	// The caller holds mu. An old callback racing an extension checks the current
 	// approval before cancelling, and expired approvals can never be revived.
+	if w.record.Deadline.IsZero() {
+		return
+	}
 	if w.logf != nil {
 		deadline := w.record.Deadline
 		w.reminder = time.AfterFunc(time.Until(deadline)-30*time.Minute, func() {
@@ -153,11 +175,14 @@ func (w *workWindow) request(req windowRequest) error {
 		return fmt.Errorf("explicit approval for this run and current deadline is required")
 	}
 	now := time.Now().UTC()
-	if !r.Active || w.ctx.Err() != nil || !now.Before(r.Deadline) {
+	if !r.Active || w.ctx.Err() != nil || (!r.Deadline.IsZero() && !now.Before(r.Deadline)) {
 		return fmt.Errorf("work window is closed")
 	}
 	if r.Requested == "abort" || (r.Requested == "pause" && req.Action != "abort") {
 		return fmt.Errorf("a stop has already been requested")
+	}
+	if req.Action != "raise" && (req.CeilingCents != 0 || req.PreviousCents != 0) {
+		return fmt.Errorf("unexpected spending change")
 	}
 	switch req.Action {
 	case "abort", "pause":
@@ -176,6 +201,10 @@ func (w *workWindow) request(req windowRequest) error {
 		}
 		w.record = r
 		return nil
+	case "raise":
+		if r.Initial.Uncapped || req.RetainIdle || !req.Until.IsZero() || req.PreviousCents != r.CeilingCents || req.CeilingCents <= r.CeilingCents || req.CeilingCents%100 != 0 {
+			return fmt.Errorf("approve an increase from the current finite ceiling in whole dollars")
+		}
 	case "extend":
 		if r.Initial.Completion || req.RetainIdle {
 			return fmt.Errorf("only explicit work deadlines can be extended")
@@ -184,14 +213,34 @@ func (w *workWindow) request(req windowRequest) error {
 		return fmt.Errorf("unknown operator action")
 	}
 	b := r.Initial
+	if r.CeilingCents > 0 {
+		b.CeilingCents = r.CeilingCents
+	}
 	b.WorkDeadline = r.Deadline
 	if err := b.check(now); err != nil {
 		return err
 	}
-	if !req.Until.After(r.Deadline) || req.Until.After(r.Latest) || req.Until.Nanosecond() != 0 {
-		return fmt.Errorf("choose a later whole-second deadline within the spending, runner and cleanup limits")
+	if req.Action == "raise" {
+		b.CeilingCents = req.CeilingCents
+		if b.Completion {
+			var err error
+			b.WorkDeadline, err = b.spendingLimit()
+			if err != nil {
+				return err
+			}
+		}
+		latest, err := windowLimit(b, time.Duration(r.CleanupMinutes)*time.Minute, r.Outer)
+		if err != nil {
+			return err
+		}
+		r.Latest = latest
+		r.CeilingCents = b.CeilingCents
+	} else {
+		if !req.Until.After(r.Deadline) || req.Until.After(r.Latest) || req.Until.Nanosecond() != 0 {
+			return fmt.Errorf("choose a later whole-second deadline within the spending, runner and cleanup limits")
+		}
+		b.WorkDeadline = req.Until.UTC()
 	}
-	b.WorkDeadline = req.Until.UTC()
 	if err := b.validate(); err != nil {
 		return err
 	}
@@ -199,7 +248,7 @@ func (w *workWindow) request(req windowRequest) error {
 	if err != nil {
 		return err
 	}
-	r.Changes = append(r.Changes, windowChange{now, r.Deadline, b.WorkDeadline, cost + b.CleanupReserveCents})
+	r.Changes = append(r.Changes, windowChange{now, r.Deadline, b.WorkDeadline, cost + b.CleanupReserveCents, b.CeilingCents})
 	r.Deadline = b.WorkDeadline
 	if err := w.save(r); err != nil {
 		return fmt.Errorf("cannot record approval")
@@ -239,20 +288,30 @@ func (b workloadBudget) current() workloadBudget {
 	if w := b.window; w != nil {
 		w.mu.Lock()
 		b.WorkDeadline = w.record.Deadline
+		if w.record.CeilingCents > 0 {
+			b.CeilingCents = w.record.CeilingCents
+		}
 		w.mu.Unlock()
 		b.window = nil
 	}
 	return b
 }
 
+func optionalDeadline(ctx context.Context, limit time.Time) (context.Context, context.CancelFunc) {
+	if limit.IsZero() {
+		return context.WithCancel(ctx)
+	}
+	return context.WithDeadline(ctx, limit)
+}
+
 func (b workloadBudget) workContext(ctx context.Context) (context.Context, context.CancelFunc) {
 	if b.window == nil {
-		return context.WithDeadline(ctx, b.WorkDeadline)
+		return optionalDeadline(ctx, b.WorkDeadline)
 	}
 	// Do not reinstall the launch deadline inside the row. Propagate both
 	// cancellation sources even when a caller supplies a different parent.
 	limit, _ := b.window.ctx.Deadline()
-	work, cancel := context.WithDeadline(ctx, limit)
+	work, cancel := optionalDeadline(ctx, limit)
 	stop := context.AfterFunc(b.window.ctx, cancel)
 	return work, func() { stop(); cancel() }
 }
@@ -301,6 +360,34 @@ func (w *workWindow) handle(conn net.Conn) error {
 	return err
 }
 
+// Long builds and cold starts can legitimately go quiet. Report the age of
+// the last durable progress record without cancelling healthy work.
+func (w *workWindow) monitor(ctx context.Context, campaign string) {
+	tick := time.NewTicker(15 * time.Minute)
+	defer tick.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case now := <-tick.C:
+			w.mu.Lock()
+			r := w.record
+			w.mu.Unlock()
+			if !r.Active {
+				return
+			}
+			if cost, err := r.Initial.estimatedCents(now); err == nil {
+				w.logf("Elapsed estimate at peak rates including fixed costs and cleanup $%.2f", float64(cost+r.Initial.CleanupReserveCents)/100)
+			}
+			if campaign != "" {
+				if info, err := os.Stat(campaign); err == nil && now.Sub(info.ModTime()) >= 30*time.Minute {
+					w.logf("No campaign checkpoint for %v. Check the current operation, access and inventory.", now.Sub(info.ModTime()).Truncate(time.Minute))
+				}
+			}
+		}
+	}
+}
+
 // A short, owner-only local Unix socket avoids a network listener and stale
 // request files. The evidence record remains after the socket is removed.
 func openWorkWindow(parent context.Context, dir string, b workloadBudget, cleanup time.Duration, outer time.Time, shared bool, logf func(string, ...any)) (*workWindow, func(), error) {
@@ -328,10 +415,16 @@ func openWorkWindow(parent context.Context, dir string, b workloadBudget, cleanu
 		os.Remove(socketDir)
 		return nil, nil, err
 	}
-	ctx, cancel := context.WithDeadline(parent, limit)
+	// The replaceable timer enforces the approval. Only the outer test
+	// timeout is immutable, so an approved increase reaches running steps.
+	var hardStop time.Time
+	if !outer.IsZero() {
+		hardStop = outer.Add(-cleanup)
+	}
+	ctx, cancel := optionalDeadline(parent, hardStop)
 	w := &workWindow{
 		ctx: ctx, cancel: cancel, logf: logf, path: filepath.Join(dir, "work-window.json"),
-		record: windowRecord{RunID: runID, Active: true, CanPause: shared, Initial: b, Deadline: b.WorkDeadline, Latest: limit, CleanupMinutes: int(cleanup / time.Minute)},
+		record: windowRecord{RunID: runID, Active: true, CanPause: shared, Initial: b, Outer: outer, CeilingCents: b.CeilingCents, Deadline: b.WorkDeadline, Latest: limit, CleanupMinutes: int(cleanup / time.Minute)},
 	}
 	if err = w.save(w.record); err != nil {
 		cancel()
@@ -343,6 +436,19 @@ func openWorkWindow(parent context.Context, dir string, b workloadBudget, cleanu
 	w.arm()
 	w.mu.Unlock()
 	done := make(chan struct{})
+	monitorDone := make(chan struct{})
+	go func() {
+		defer close(monitorDone)
+		file := ""
+		if shared {
+			root := dir
+			if strings.HasPrefix(filepath.Base(root), "continuation-") {
+				root = filepath.Dir(root)
+			}
+			file = filepath.Join(root, "campaign.json")
+		}
+		w.monitor(ctx, file)
+	}()
 	go func() {
 		defer close(done)
 		for {
@@ -355,13 +461,20 @@ func openWorkWindow(parent context.Context, dir string, b workloadBudget, cleanu
 			}
 		}
 	}()
-	logf("Work window %s, run %s, cutoff %s, completion mode %t", w.path, runID, b.WorkDeadline.Format(time.RFC3339), b.Completion)
+	cutoff := "none"
+	if !b.WorkDeadline.IsZero() {
+		cutoff = b.WorkDeadline.Format(time.RFC3339)
+	}
+	logf("Work window %s, run %s, cutoff %s, completion mode %t, uncapped spending %t", w.path, runID, cutoff, b.Completion, b.Uncapped)
 	closeWindow := func() {
 		cancel()
 		listener.Close()
 		<-done
+		<-monitorDone
 		w.mu.Lock()
-		w.timer.Stop()
+		if w.timer != nil {
+			w.timer.Stop()
+		}
 		if w.reminder != nil {
 			w.reminder.Stop()
 		}
@@ -371,7 +484,7 @@ func openWorkWindow(parent context.Context, dir string, b workloadBudget, cleanu
 	return w, closeWindow, nil
 }
 
-func startWorkWindow(t *testing.T, dir string, b *workloadBudget, cleanup time.Duration, shared bool) context.Context {
+func startWorkWindow(t *testing.T, dir string, b *workloadBudget, cleanup time.Duration, shared bool, project liveAWSProject) context.Context {
 	t.Helper()
 	outer, _ := t.Deadline()
 	w, closeWindow, err := openWorkWindow(t.Context(), dir, *b, cleanup, outer, shared, t.Logf)
@@ -379,6 +492,7 @@ func startWorkWindow(t *testing.T, dir string, b *workloadBudget, cleanup time.D
 		t.Fatal(err)
 	}
 	b.window = w
+	t.Cleanup(w.startMonitor(project))
 	t.Cleanup(func() {
 		if err := b.sealWindow(); err != nil {
 			t.Error("cannot close work window record")

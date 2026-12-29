@@ -178,9 +178,14 @@ func (c *sharedWorkloadProject) readPause(dir string, specs []workloadMatrixSpec
 	} else if cp.Reason == saveCleanup && action != "cleanup" {
 		return r, fmt.Errorf("teardown can only continue with cleanup")
 	}
+	// On continuation an omitted override inherits the recorded choice.
+	// A prior build-only stop must not silently switch scheduling modes.
+	if c.inheritSchedule && !r.Pipeline {
+		c.pipeline = false
+	}
 	if cp.Built < 0 || cp.Built > len(specs) || len(r.Rows) != len(specs) ||
 		r.Commit != strings.TrimSpace(string(c.commit)) || r.ManifestSHA256 != specs[0].ManifestSHA256 ||
-		r.CLIHash != c.cliHash || r.SidecarHash != c.sidecarHash || r.BuildConcurrency != c.concurrency {
+		r.CLIHash != c.cliHash || r.SidecarHash != c.sidecarHash || r.BuildConcurrency != c.concurrency || r.Pipeline != c.pipeline {
 		return r, fmt.Errorf("paused candidate, project or build settings changed")
 	}
 	if err := validatePauseHistory(r, specs); err != nil {
@@ -218,19 +223,20 @@ func validatePauseHistory(r campaignResult, specs []workloadMatrixSpec) error {
 	if cp.Built == 0 && cp.Reason != saveCapacity && cp.Reason != saveNetwork && cp.Reason != saveStage && cp.Reason != saveReset && cp.Reason != pauseResetSSO {
 		return fmt.Errorf("missing retained image")
 	}
+	partial := r.Pipeline && r.Builds == "IN PROGRESS" && cp.Served+cp.Built < len(specs)
 	valid := false
 	switch cp.Reason {
 	case saveCapacity:
-		valid = cp.Served == 0 && cp.Built < len(specs) && (r.Builds == "IN PROGRESS" || r.Builds == "PAUSED") && len(r.Phases) > 0
+		valid = (cp.Served == 0 || r.Pipeline) && cp.Served+cp.Built < len(specs) && (r.Builds == "IN PROGRESS" || r.Builds == "PAUSED") && len(r.Phases) > 0
 		if valid {
 			phases := r.Phases
 			for len(phases) > 1 && phases[len(phases)-1].Name == "retained project verification" && phases[len(phases)-1].Status == "PASS" {
 				phases = phases[:len(phases)-1]
 			}
 			last := phases[len(phases)-1]
-			valid = last.Name == phaseImages && last.Status == "BLOCKED" && len(last.Rows) > 0 && len(last.Rows) == cp.Pending && len(last.Rows) <= min(2, r.BuildConcurrency) && cp.Built+len(last.Rows) <= len(specs)
+			valid = last.Name == phaseImages && last.Status == "BLOCKED" && len(last.Rows) > 0 && len(last.Rows) == cp.Pending && len(last.Rows) <= min(2, r.BuildConcurrency) && cp.Served+cp.Built+len(last.Rows) <= len(specs)
 			for i, id := range last.Rows {
-				if !valid || id != specs[cp.Built+i].Row.ID {
+				if !valid || id != specs[cp.Served+cp.Built+i].Row.ID {
 					return fmt.Errorf("capacity batch changed")
 				}
 			}
@@ -238,20 +244,21 @@ func validatePauseHistory(r campaignResult, specs []workloadMatrixSpec) error {
 	case saveNetwork:
 		valid = cp.Built == 0 && cp.Served == 0
 	case saveStage:
-		valid = cp.Served == 0 && cp.Built < len(specs)
+		offset := cp.Served + cp.Built
+		valid = (cp.Served == 0 || r.Pipeline) && offset+1 < len(specs) && needsSharedStage(specs[offset:offset+2], nil)
 	case saveImages, saveVerified:
-		valid = cp.Served == 0 && cp.Built > 0
+		valid = (cp.Served == 0 || (r.Pipeline && (r.Builds == "IN PROGRESS" || (r.Builds == "PASS" && cp.Served+cp.Built == len(specs))))) && cp.Built > 0
 	case saveReset:
-		valid = cp.Served > 0 && cp.Served+cp.Built == len(specs) && r.Builds == "PASS"
+		valid = cp.Served > 0 && ((cp.Served+cp.Built == len(specs) && r.Builds == "PASS") || partial)
 	case pauseOperator:
-		valid = (r.Builds == "PASS" && cp.Built == len(specs)-cp.Served) ||
+		valid = partial || (r.Builds == "PASS" && cp.Built == len(specs)-cp.Served) ||
 			(r.Builds == "PAUSED" && cp.Served == 0 && cp.Built < len(specs))
 	case "builds complete":
 		valid = cp.Served == 0 && cp.Built == len(specs) && r.Builds == "PASS"
 	case "audit failed", pauseBuildSSO:
-		valid = cp.Served == 0 && r.Builds == "FAIL"
+		valid = (cp.Served == 0 || r.Pipeline) && r.Builds == "FAIL"
 	case pauseBeforeRowSSO, pauseResetSSO:
-		valid = cp.Built == len(specs)-cp.Served && r.Builds == "PASS" && (cp.Reason != pauseResetSSO || cp.Served > 0)
+		valid = (partial || (cp.Built == len(specs)-cp.Served && r.Builds == "PASS")) && (cp.Reason != pauseResetSSO || cp.Served > 0)
 	}
 	if !valid {
 		return fmt.Errorf("invalid campaign pause point")
@@ -283,10 +290,10 @@ func (c *sharedWorkloadProject) restoreImages(p plan.Project, s state.Project, s
 	// A completed row can have a distinct model whose weights remain in storage.
 	staged := slices.Clone(specs[:cp.Served])
 	if cp.Reason == saveStage {
-		if cp.Built >= len(specs) || cp.Served != 0 {
+		if cp.Built+cp.Served >= len(specs) {
 			return fmt.Errorf("invalid staged model boundary")
 		}
-		staged = append(staged, specs[cp.Built])
+		staged = append(staged, specs[cp.Served+cp.Built])
 	}
 	for _, spec := range staged {
 		pin := campaignPin(spec)
@@ -335,7 +342,7 @@ func (c *sharedWorkloadProject) restoreImages(p plan.Project, s state.Project, s
 	}
 	b.nat = cp.NAT
 	c.baseline = b
-	if cp.Served == len(specs) {
+	if cp.Served > 0 && cp.Built == 0 {
 		if cp.CacheRepository == "" {
 			return fmt.Errorf("missing runtime cache identity after final reset")
 		}
@@ -352,7 +359,8 @@ func (c *sharedWorkloadProject) idleBaseline(p plan.Project, s state.Project) (c
 	return inspectCampaignBaseline(p, s, c.models, c.baseline)
 }
 
-func (c *sharedWorkloadProject) checkReadAccess(ctx context.Context) error {
+func (c *sharedWorkloadProject) checkReadAccess(ctx context.Context) (err error) {
+	defer func() { c.budget.observeAccess(err) }()
 	caller, err := c.query(ctx, "sts", "get-caller-identity", "--query", "[Account]")
 	if err != nil {
 		return err

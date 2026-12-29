@@ -157,6 +157,8 @@ func (c *sharedWorkloadProject) query(ctx context.Context, args ...string) ([]st
 }
 
 func (c *sharedWorkloadProject) reset(ctx context.Context, imageID string, image concurrentImageIdentity, service concurrentServiceIdentity) error {
+	ctx, stop := context.WithTimeout(ctx, time.Hour)
+	defer stop()
 	// Never spend the final project cleanup reserve preparing another row.
 	if err := c.budget.check(time.Now()); err != nil {
 		return err

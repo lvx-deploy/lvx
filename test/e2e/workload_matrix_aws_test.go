@@ -49,7 +49,7 @@ func TestWorkloadMatrixAWS(t *testing.T) {
 func runWorkloadScenario(t *testing.T, recovery bool) {
 	t.Helper()
 	reportWorkloadPaths(t, "results.json")
-	if os.Getenv(envRunCampaign) != "" || os.Getenv(envCampaignRows) != "" || os.Getenv(envBuildConcurrency) != "" || os.Getenv(envCampaignAction) != "" || os.Getenv(envCampaignRetain) != "" || os.Getenv(envDeferVerification) != "" {
+	if os.Getenv(envRunCampaign) != "" || os.Getenv(envCampaignRows) != "" || os.Getenv(envBuildConcurrency) != "" || os.Getenv(envPipeline) != "" || os.Getenv(envCampaignAction) != "" || os.Getenv(envCampaignRetain) != "" || os.Getenv(envDeferVerification) != "" {
 		t.Fatal("isolated workloads cannot run with campaign controls")
 	}
 	spec, budget, err := loadWorkloadRunConfig(os.Getenv)
@@ -151,7 +151,7 @@ func runWorkloadScenario(t *testing.T, recovery bool) {
 	run := workloadRun{h: h, repo: repo, project: project, root: root, runner: runner, commit: commit, cliHash: cliHash, sidecarHash: sidecarHash}
 	work := t.Context()
 	if !recovery {
-		work = startWorkWindow(t, evidenceDir, &budget, spec.CleanupTimeout, false)
+		work = startWorkWindow(t, evidenceDir, &budget, spec.CleanupTimeout, false, project)
 	}
 	results, runErr := run.executeRow(work, spec, budget, preflight, evidenceDir, image, recovery, nil)
 	if len(results) > 0 && results[len(results)-1].Name == "cascade cleanup and absence" && results[len(results)-1].Status == "PASS" {
@@ -736,7 +736,19 @@ func (run workloadRun) executeRow(workCtx context.Context, spec workloadMatrixSp
 						return e
 					}
 				}
-				err := fn(ctx)
+				var err error
+				if shared != nil && shared.pipeline && label == "two-instance overlap" {
+					err = shared.finishPrefetch(ctx, spec)
+				}
+				if err == nil {
+					err = fn(ctx)
+				}
+				if err != nil && localCampaignAssertion(label) && shared != nil && shared.active != nil && shared.active.Prefetch != nil {
+					if joinErr := shared.finishPrefetch(ctx, spec); joinErr != nil {
+						stopRow()
+						return errors.Join(err, joinErr)
+					}
+				}
 				if canSave && errors.Is(err, errActiveExpired) && shared.holdActive && shared.active != nil {
 					activeExpiry = true
 					stopRow()
@@ -760,6 +772,14 @@ func (run workloadRun) executeRow(workCtx context.Context, spec workloadMatrixSp
 					if e := shared.saveActive(saveService, point); e != nil {
 						stopRow()
 						return e
+					}
+				}
+				if err == nil && canSave && label == "settled no-op" && shared.next != nil {
+					err = shared.startPrefetch(ctx, spec)
+					if errors.Is(err, errActiveExpired) && shared.holdActive && shared.active != nil && shared.active.Prefetch != nil {
+						activeExpiry = true
+						stopRow()
+						return err
 					}
 				}
 				if err != nil {
@@ -821,17 +841,32 @@ func (run workloadRun) executeRow(workCtx context.Context, spec workloadMatrixSp
 		cleanupErr := cleanupWorkloadProject(ctx, h, repo, runner, scope, project.AccountID, imageIdentity, serviceIdentity)
 		return errors.Join(captureErr, generatorErr, cleanupErr)
 	}}
-	if recovery || shared != nil {
-		for i := range provision {
-			provision[i] = recordRecoveryStep(evidenceDir, provision[i], false)
-		}
-		for i := range checks {
-			checks[i] = recordRecoveryStep(evidenceDir, checks[i], false)
-		}
-		cleanup = recordRecoveryStep(evidenceDir, cleanup, true)
-	}
 	if shared != nil {
 		cleanup.Name = "row cleanup and shared project verification"
+	}
+	if recovery || shared != nil || budget.window != nil {
+		observe := func(step workloadStep, cleanup bool) workloadStep {
+			return recordWorkloadStep(step, cleanup, func(name, status string) error {
+				err := recoveryEvent(evidenceDir, name, status)
+				if recovery || shared != nil {
+					return err
+				}
+				// The isolated test has no recovery dependency on progress events.
+				if err != nil {
+					t.Log("Cannot record isolated test progress")
+				}
+				return nil
+			})
+		}
+		for i := range provision {
+			provision[i] = observe(provision[i], false)
+		}
+		for i := range checks {
+			checks[i] = observe(checks[i], false)
+		}
+		cleanup = observe(cleanup, true)
+	}
+	if shared != nil {
 		reset := cleanup.Run
 		cleanup.Run = func(ctx context.Context) error {
 			if activeExpiry {

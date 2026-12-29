@@ -219,7 +219,7 @@ func validateChangeHistory(r campaignResult, specs []workloadMatrixSpec) error {
 			return fmt.Errorf("invalid network checkpoint")
 		}
 	case saveRemoval:
-		if !slices.Contains([]string{"reset requested", "reset planned", "reset deployed", "row absent"}, x.Phase) || cp.Served < 0 || cp.Served >= len(specs) || cp.Built+cp.Served != len(specs) || r.Builds != "PASS" || r.Setup != "PASS" || x.Row != specs[cp.Served].Row.ID || cp.NAT == "" {
+		if !slices.Contains([]string{"reset requested", "reset planned", "reset deployed", "row absent"}, x.Phase) || cp.Served < 0 || cp.Served >= len(specs) || !r.serviceReady(cp, len(specs)) || r.Setup != "PASS" || x.Row != specs[cp.Served].Row.ID || cp.NAT == "" {
 			return fmt.Errorf("invalid reset checkpoint")
 		}
 		names := append([]string{"service and resume"}, compatibilityNames(specs[cp.Served].Row)...)

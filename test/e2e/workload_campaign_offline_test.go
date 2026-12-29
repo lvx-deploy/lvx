@@ -560,7 +560,7 @@ func TestCampaignBuildHeadroom(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, v := range []string{"", "0", "3", "many"} {
+	for _, v := range []string{"0", "3", "many"} {
 		env[envBuildConcurrency] = v
 		if _, _, err := loadSharedRows(get); err == nil {
 			t.Fatalf("accepted concurrency %q", v)

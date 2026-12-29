@@ -27,6 +27,7 @@ import (
 )
 
 const (
+	envPipeline         = "LVX_E2E_AWS_CAMPAIGN_PIPELINE"
 	envBuildConcurrency = "LVX_E2E_AWS_BUILD_CONCURRENCY"
 	envRunCampaign      = "LVX_E2E_AWS_RUN_WORKLOAD_CAMPAIGN"
 	envCampaignRows     = "LVX_E2E_AWS_WORKLOAD_ROWS"
@@ -34,18 +35,40 @@ const (
 	envCampaignHash     = "LVX_E2E_AWS_CAMPAIGN_MANIFEST_SHA256"
 )
 
+// The approved GPU ceiling supplies the default worker limit. One worker
+// explicitly requests serial work. A build-only pause needs all images first.
+func campaignSchedule(getenv func(string) string, rows int) (workers int, pipeline bool, err error) {
+	switch getenv(envBuildConcurrency) {
+	case "", "2":
+		workers = 2
+	case "1":
+		workers = 1
+	default:
+		return 0, false, fmt.Errorf("build concurrency must be 1 or 2")
+	}
+	mode := getenv(envPipeline)
+	if mode != "" && mode != "0" && mode != "1" {
+		return 0, false, fmt.Errorf("set %s to 0 for isolated measurements or leave it unset", envPipeline)
+	}
+	eligible := rows > 1 && getenv(envCampaignRetain) != "after-builds"
+	if mode == "1" && (!eligible || workers != 2) {
+		return 0, false, fmt.Errorf("overlap requires multiple rows, two GPU slots and service testing")
+	}
+	return workers, eligible && mode != "0", nil
+}
+
 // The largest approved overlap sets the project ceiling. Every concurrent
 // batch must also fit that ceiling after accounting for regional usage.
 func loadSharedRows(getenv func(string) string) ([]workloadMatrixSpec, workloadBudget, error) {
 	var budget workloadBudget
-	if n := getenv(envBuildConcurrency); n != "1" && n != "2" {
-		return nil, budget, fmt.Errorf("approve a build concurrency of 1 or 2")
-	}
 	if strings.TrimSpace(getenv(EnvE2EAWSWorkloadManifest)) == "" || !workloadRevisionPattern.MatchString(getenv(envCampaignCommit)) ||
 		getenv(EnvE2EAWSWorkloadRow) != "" || getenv(EnvE2EAWSWorkloadRevision) != "" || getenv(EnvE2EAWSRunWorkloadMatrix) != "" || getenv(EnvE2EAWSPreflightInstanceType) != "" {
 		return nil, budget, fmt.Errorf("select a pinned campaign without isolated row controls")
 	}
 	names := strings.Split(getenv(envCampaignRows), ",")
+	if _, _, err := campaignSchedule(getenv, len(names)); err != nil {
+		return nil, budget, err
+	}
 	var specs []workloadMatrixSpec
 	peakGPU, peakCPU := 0, 0
 	for n, id := range names {
@@ -62,7 +85,7 @@ func loadSharedRows(getenv func(string) string) ([]workloadMatrixSpec, workloadB
 			return nil, budget, err
 		}
 		if spec.Row.Purpose != "representative-workload" || spec.ManifestSHA256 != getenv(envCampaignHash) {
-			return nil, budget, fmt.Errorf("campaign requires representative workloads, the reviewed manifest hash and a finite budget")
+			return nil, budget, fmt.Errorf("campaign requires representative workloads, the reviewed manifest hash and approved spending settings")
 		}
 		if spec.Row.Gated && getenv(EnvE2EAWSRequireHuggingFace) != "1" {
 			return nil, budget, fmt.Errorf("gated row requires explicit credential preflight")
@@ -144,6 +167,7 @@ type campaignResult struct {
 	Pause           *campaignPause `json:",omitempty"`
 	PreviousAttempt string         `json:",omitempty"`
 
+	Pipeline               bool
 	Builds                 string
 	BuildConcurrency       int
 	CLIHash, SidecarHash   string
@@ -172,9 +196,40 @@ func (r campaignResult) save(dir string) error {
 	return os.Rename(f.Name(), path)
 }
 
+// An admission decision applies to one deployment only. Pass an exact
+// prefix to the builder so verification can release the service queue.
+func (a campaignActions) buildNext(ctx context.Context, rows []workloadMatrixSpec, measure measureBuildPhase, budget workloadBudget, cp *campaignPause) (int, error) {
+	count := len(rows)
+	if a.admit != nil {
+		var err error
+		count, err = a.admit(ctx, rows)
+		if err != nil {
+			return 0, err
+		}
+		if count < 1 || count > min(2, len(rows)) || (a.owner != nil && count > a.owner.concurrency) {
+			return 0, fmt.Errorf("invalid approved batch size")
+		}
+	}
+	// A request can arrive during the capacity read. Drain an already
+	// launched watch and keep an unlaunched rejection on its retry path.
+	if cp != nil && cp.Active == nil && cp.Change == nil && cp.Reason != saveCapacity {
+		if stop, err := budget.pauseRequested(false); err != nil {
+			return 0, err
+		} else if stop {
+			return 0, errBatchDrained
+		}
+	}
+	if err := errors.Join(ctx.Err(), budget.check(time.Now())); err != nil {
+		return 0, err
+	}
+	return count, a.build(ctx, rows[:count], measure)
+}
+
 // A shared failure or an uncertain reset stops the batch. An isolated
 // assertion failure stays failed even if later workloads succeed.
 type campaignActions struct {
+	admit             func(context.Context, []workloadMatrixSpec) (int, error)
+	pipeline          bool
 	pauseCapacity     bool
 	owner             *sharedWorkloadProject
 	previous          *campaignResult
@@ -195,7 +250,7 @@ func executeCampaign(ctx context.Context, commit string, specs []workloadMatrixS
 	if len(specs) == 0 || a.setup == nil || a.build == nil || a.row == nil || a.teardown == nil || a.save == nil {
 		return fmt.Errorf("incomplete campaign")
 	}
-	result := campaignResult{Commit: commit, ManifestSHA256: specs[0].ManifestSHA256, Setup: "NOT RUN", Builds: "NOT RUN", Teardown: "NOT RUN"}
+	result := campaignResult{Pipeline: a.pipeline, Commit: commit, ManifestSHA256: specs[0].ManifestSHA256, Setup: "NOT RUN", Builds: "NOT RUN", Teardown: "NOT RUN"}
 	if a.owner != nil {
 		result.BuildConcurrency = a.owner.concurrency
 	}
@@ -211,7 +266,13 @@ func executeCampaign(ctx context.Context, commit string, specs []workloadMatrixS
 	if ssoPause && a.beforeService == nil {
 		return fmt.Errorf("missing session preflight")
 	}
+	if a.pipeline && (a.admit == nil || len(specs) < 2 || a.retain == "after-builds") {
+		return fmt.Errorf("invalid pipeline configuration")
+	}
 	if a.previous != nil {
+		if a.previous.Pipeline != a.pipeline {
+			return fmt.Errorf("campaign scheduling changed")
+		}
 		// An abort just after verified handoff still owns final teardown.
 		if e := errors.Join(work.Err(), budget.check(time.Now())); e != nil {
 			if _, controlErr := budget.pauseRequested(false); controlErr != errOperatorAbort {
@@ -248,12 +309,20 @@ func executeCampaign(ctx context.Context, commit string, specs []workloadMatrixS
 			return
 		}
 		result.Savepoint = nil
+		if result.Builds == "IN PROGRESS" {
+			result.Builds = "BLOCKED"
+			for i := range result.Phases {
+				if result.Phases[i].Status == "IN PROGRESS" {
+					result.Phases[i].Status = "BLOCKED"
+				}
+			}
+		}
 		err = errors.Join(err, budget.sealWindow())
 		// One independent reserve, even when the work context has expired.
 		limit := specs[0].CleanupTimeout
 		end := time.Now().Add(limit)
-		if absolute := budget.current().WorkDeadline.Add(limit); absolute.Before(end) {
-			end = absolute
+		if deadline := budget.current().WorkDeadline; !deadline.IsZero() && deadline.Add(limit).Before(end) {
+			end = deadline.Add(limit)
 		}
 		cleanup, stop := context.WithDeadline(context.Background(), end)
 		defer stop()
@@ -290,6 +359,12 @@ func executeCampaign(ctx context.Context, commit string, specs []workloadMatrixS
 	}()
 	if a.owner != nil {
 		a.owner.publish = func(point *campaignPause) error {
+			if err != nil && point != nil && point.Reason != saveCleanup {
+				// An isolated failed assertion must remain visible and cannot
+				// be promoted to a resumable prefix by later successful work.
+				result.Savepoint = nil
+				return a.save(result)
+			}
 			if point != nil {
 				point.Budget, point.Served = budget.current(), served
 				check := result
@@ -318,7 +393,9 @@ func executeCampaign(ctx context.Context, commit string, specs []workloadMatrixS
 			return e
 		}
 		start := time.Now()
-		setupErr := a.setup(work)
+		setupCtx, stopSetup := context.WithTimeout(work, 2*time.Hour)
+		setupErr := a.setup(setupCtx)
+		stopSetup()
 		result.SetupMS = time.Since(start).Milliseconds()
 		if errors.Is(setupErr, errActiveExpired) && a.owner != nil && a.owner.holdActive && ssoPause && result.Savepoint != nil && result.Savepoint.Reason == saveSetup && gate() == nil {
 			if e := budget.sealWindow(); e != nil {
@@ -340,7 +417,9 @@ func executeCampaign(ctx context.Context, commit string, specs []workloadMatrixS
 		if a.checkpoint == nil {
 			return errors.Join(cause, fmt.Errorf("missing idle verification"))
 		}
-		cp, e := a.checkpoint(work, reason)
+		idle, stop := context.WithTimeout(work, 15*time.Minute)
+		defer stop()
+		cp, e := a.checkpoint(idle, reason)
 		if e != nil || cp == nil {
 			return errors.Join(cause, e, fmt.Errorf("cannot verify idle campaign for retention"))
 		}
@@ -367,7 +446,7 @@ func executeCampaign(ctx context.Context, commit string, specs []workloadMatrixS
 	// The current savepoint is valid only between mutations. The next intent
 	// invalidates it on disk before the corresponding action may start.
 	snapshot := func(reason string) error {
-		if a.snapshot == nil {
+		if a.snapshot == nil || err != nil {
 			return a.save(result)
 		}
 		cp, e := a.snapshot(reason)
@@ -418,9 +497,9 @@ func executeCampaign(ctx context.Context, commit string, specs []workloadMatrixS
 	} else if a.snapshot != nil && prior.Active == nil && prior.Change == nil && prior.Reason != saveCapacity {
 		reason := prior.Reason
 		switch {
-		case served > 0:
-			reason = saveReset
 		case reason == saveStage || reason == saveNetwork:
+		case served > 0 && (prior.Built == 0 || result.Builds == "PASS" || prior.Reason == saveReset):
+			reason = saveReset
 		default:
 			reason = saveVerified
 		}
@@ -496,57 +575,114 @@ func executeCampaign(ctx context.Context, commit string, specs []workloadMatrixS
 		held = true
 		return errors.Join(cause, errActiveHeld)
 	}
-	if built < len(specs) {
-		result.Builds = "IN PROGRESS"
-	}
-	if e := a.save(result); e != nil {
-		return e
-	}
-	if built < len(specs) {
-		if e := a.build(work, specs[built:], measure); e != nil {
-			if e == errCapacityExhausted || e == errCapacityPause {
-				stop, controlErr := budget.pauseRequested(false)
-				if controlErr != nil {
-					return controlErr
-				}
-				if a.pauseCapacity || stop {
-					result.Builds = "PAUSED"
-					return pause(saveCapacity, e)
-				}
+	// Only the owner mutates the project. While the endpoint is stable the
+	// next worker can run detached, with its receipt bound to the service.
+	if a.owner != nil {
+		a.owner.reportBuild = func(status string, started time.Time) error {
+			if built >= len(specs) {
+				return fmt.Errorf("no queued build")
 			}
-			if e == errBatchDrained {
-				if stop, controlErr := budget.pauseRequested(false); stop && controlErr == nil {
-					result.Builds = "PAUSED"
-					if result.Savepoint != nil && result.Savepoint.Reason == saveStage {
-						return pause(saveStage, nil)
+			id := specs[built].Row.ID
+			if status == "IN PROGRESS" {
+				// Invalidate the service-only checkpoint before planning the worker.
+				result.Savepoint = nil
+				result.Phases = append(result.Phases, campaignPhase{Name: phaseImages, Rows: []string{id}, Status: status})
+			} else {
+				if len(result.Phases) == 0 {
+					return fmt.Errorf("missing pipelined phase")
+				}
+				phase := &result.Phases[len(result.Phases)-1]
+				if phase.Name != phaseImages || phase.Status != "IN PROGRESS" || !slices.Equal(phase.Rows, []string{id}) {
+					return fmt.Errorf("unexpected pipelined phase")
+				}
+				phase.Status = status
+				phase.ElapsedMS = time.Since(started).Milliseconds()
+				if status == "PASS" {
+					built++
+					result.Phases = append(result.Phases, campaignPhase{Name: phaseVerify, Rows: []string{id}, Status: "PASS"})
+					if built == len(specs) {
+						result.Builds = "PASS"
 					}
-					return pause(pauseOperator, nil)
+					// The service receipt replaces the dual checkpoint atomically.
+					return nil
 				}
 			}
-			if errors.Is(e, errActiveExpired) {
-				return holdActive(e)
-			}
-			result.Builds = "BLOCKED"
-			if len(result.Phases) > 0 && result.Phases[len(result.Phases)-1].Status == "FAIL" {
-				result.Builds = "FAIL"
-			}
-			if errors.Is(e, errReadExpired) {
-				return hold(e)
-			}
-			if ssoPause && errors.Is(e, errBuildSSO) {
-				return pause(pauseBuildSSO, e)
-			}
-			if a.checkpoint != nil && pauseOnAudit(a.retain) && errors.Is(e, errBuildAudit) {
-				return pause("audit failed", e)
-			}
-			return e
+			return a.save(result)
 		}
 	}
-	result.Builds = "PASS"
-	if a.retain == "after-builds" && a.checkpoint != nil && built < len(specs) {
-		return pause("builds complete", nil)
-	}
 	for i := served; i < len(specs); i++ {
+		if a.owner != nil {
+			a.owner.served = i
+			a.owner.next = nil
+		}
+		// In automatic mode consume the ready queue before requesting
+		// another cold batch. A detached build can refill it during a row.
+		for built < len(specs) && (!a.pipeline || built == i) {
+			if e := gate(); e != nil {
+				return errors.Join(err, e)
+			}
+			result.Builds = "IN PROGRESS"
+			if e := a.save(result); e != nil {
+				return e
+			}
+			count, e := a.buildNext(work, specs[built:], measure, budget, result.Savepoint)
+			if e != nil {
+				if e == errCapacityExhausted || e == errCapacityPause {
+					stop, controlErr := budget.pauseRequested(false)
+					if controlErr != nil {
+						return controlErr
+					}
+					if err == nil && (a.pauseCapacity || stop) {
+						result.Builds = "PAUSED"
+						return pause(saveCapacity, e)
+					}
+				}
+				if e == errBatchDrained {
+					if stop, controlErr := budget.pauseRequested(false); stop && controlErr == nil {
+						if result.Savepoint != nil {
+							switch result.Savepoint.Reason {
+							case saveNetwork, saveReset, saveStage:
+								return pause(result.Savepoint.Reason, nil)
+							}
+						}
+						result.Builds = "PAUSED"
+						return pause(pauseOperator, nil)
+					}
+				}
+				if errors.Is(e, errActiveExpired) {
+					return holdActive(e)
+				}
+				result.Builds = "BLOCKED"
+				if len(result.Phases) > 0 && result.Phases[len(result.Phases)-1].Status == "FAIL" {
+					result.Builds = "FAIL"
+				}
+				if errors.Is(e, errReadExpired) {
+					return hold(e)
+				}
+				if ssoPause && errors.Is(e, errBuildSSO) {
+					return pause(pauseBuildSSO, e)
+				}
+				if a.checkpoint != nil && pauseOnAudit(a.retain) && errors.Is(e, errBuildAudit) {
+					return pause("audit failed", e)
+				}
+				return e
+			}
+			built += count
+			if built == len(specs) {
+				result.Builds = "PASS"
+				if a.retain == "after-builds" && a.checkpoint != nil {
+					return pause("builds complete", nil)
+				}
+			}
+		}
+		if built == len(specs) {
+			result.Builds = "PASS"
+		} else if a.pipeline {
+			result.Builds = "IN PROGRESS"
+			if a.owner != nil && a.owner.concurrency == 2 && err == nil {
+				a.owner.next = &specs[built]
+			}
+		}
 		s := specs[i]
 		if e := gate(); e != nil {
 			return errors.Join(err, e)
@@ -558,7 +694,10 @@ func executeCampaign(ctx context.Context, commit string, specs []workloadMatrixS
 			return pause(pauseOperator, nil)
 		}
 		if ssoPause && !continuing {
-			if e := a.beforeService(work); e != nil {
+			before, stop := context.WithTimeout(work, 5*time.Minute)
+			e := a.beforeService(before)
+			stop()
+			if e != nil {
 				if errors.Is(e, errReadExpired) && err == nil {
 					return hold(e)
 				}

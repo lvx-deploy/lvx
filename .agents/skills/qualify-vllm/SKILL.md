@@ -60,7 +60,11 @@ runbook. Resolve missing limits before any AWS call. Follow the credential locat
 exposing values. Use the tracked candidate manifest explicitly. Keep the lifecycle regression in its
 own project. Include the separate CPU staging fixture in its approval. For representative rows,
 follow the shared compatibility campaign section of test/qualification/runbook.md. Confirm the
-ordered row IDs, build concurrency, CPU staging, peak limits, spending ceiling and cleanup reserve.
+ordered row IDs, worker limit, CPU staging, peak limits, spending choice and cleanup reserve. Run
+`python3 scripts/qualification_queue.py VERSION` from the active checkout. Review the exact prior
+revisions, cleanup exceptions and candidate diff before carrying any pass forward. Use
+`--retest ROW` for affected rows. Propose all remaining eligible rows together. Explain exclusions
+and keep unavailable rows in the queue. The queue never authorizes work.
 [Plan four zones or all three](../../../test/qualification/runbook.md#choose-qualification-zones)
 and verify offerings before bootstrap. Include the
 [capacity retry schedule](../../../test/qualification/runbook.md#retry-image-worker-capacity) in the
@@ -68,43 +72,59 @@ budget. Ask separately about an idle pause after exhausted capacity retries. Onl
 `LVX_E2E_AWS_CAMPAIGN_PAUSE_ON_CAPACITY=1` with that approval. Let the runner verify each rejection.
 Never retry a partial launch manually or switch regions under the original approval.
 [Run to completion](../../../test/qualification/runbook.md#confirm-the-work-window) by default. Only
-supply both deadline variables when the maintainer sets a time limit. Run
+supply both deadline variables when the maintainer sets a time limit. Obtain an explicit choice
+between a finite ceiling and uncapped spending. Never infer uncapped approval from silence. For
+uncapped spending set `LVX_E2E_AWS_WORKLOAD_UNCAPPED=1` without a ceiling. Use a zero outer test
+timeout when neither limit applies. Keep per-operation and cleanup limits. Run
 `python3 scripts/qualification_window.py check` before bootstrap or continuation. Report mode,
 budget, estimated spending cutoff, any explicit deadline, cleanup time and reserve. Correct
 mismatches before spending. Never shorten the run or skip work based on forecasts or cached
 credential expiry. Verify CLI and fresh SDK access and monitor renewal independently.
 
-Monitor the runner log. At the 30-minute reminder, check cleanup access. For an explicit time
-limit only, [preview an extension](../../../test/qualification/runbook.md#extend-an-active-work-window)
-if needed and submit only after explicit approval. Never borrow the cleanup reserve.
-For an authorized abort or pause use the [operator commands](../../../test/qualification/runbook.md#control-an-active-run).
-Verify the exact run ID. Monitor abort through final inventory. Pause requires separate approval
-for continuing idle charges. Report a queued request as pending until a durable checkpoint exists.
+Share the [read-only monitor](../../../test/qualification/runbook.md#watch-a-qualification)
+command `python3 -B scripts/qualification_monitor.py` at launch. Use `--once` for snapshots and
+`--events` for the merged history. Check the runner log and work-window status. A fresh heartbeat
+cannot establish AWS access or worker progress. Check stalled progress against the actual worker or
+service before intervening. At a cutoff reminder, check cleanup access. Preview a higher finite
+ceiling with `raise` and submit only with explicit approval for that total and run ID. For an
+explicit time limit only,
+[preview an extension](../../../test/qualification/runbook.md#extend-an-active-work-window) if
+needed and submit only after explicit approval. Never borrow the cleanup reserve. For an authorized
+abort or pause use the
+[operator commands](../../../test/qualification/runbook.md#control-an-active-run). Verify the exact
+run ID. Monitor abort through final inventory. Pause requires separate approval for continuing idle
+charges. Report a queued request as pending until a durable checkpoint exists.
 
-Run one campaign. Let it batch image builds within the approved capacity.
-Wait for all builds and worker termination before sequential service tests. Review batch and
-service timings separately. Preserve isolated mode for independent reruns.
+Use automatic scheduling for shared campaigns. Include up to two initial workers and one later
+worker alongside a single-instance service in the approval. Explain possible service wait costs and
+concurrent measurement traffic. Test services one at a time after the first batch verifies. Leave
+both scheduling variables unset unless the scope requires a
+[scheduling override](../../../test/qualification/runbook.md#shared-compatibility-campaign). Use
+`LVX_E2E_AWS_BUILD_CONCURRENCY=1` for serial work or `LVX_E2E_AWS_CAMPAIGN_PIPELINE=0` to finish all
+builds first. Check both receipts after an interruption. Verify worker termination before scaling.
+Keep isolated runs available for independent reproduction.
 
 Default to automatic teardown. Follow
 test/qualification/runbook.md#pause-or-resume-a-shared-campaign only with separate approval for
 ongoing idle charges without a timer. Report a paused project's location, retained resources,
 ongoing cost and cleanup owner. Never start an independent teardown on a deliberate pause. Resume or
 clean up only the original paused workspace under fresh approval. A nonzero result alone does not
-establish a pause. Check the durable campaign record. Ask separately about SSO retention when a
-long run may cross a login renewal. Use `on-sso-expiry` for SSO alone or `on-audit-or-sso` when
-both cases are approved. Report the completed rows, any blocked reset, remaining images and idle
-charges. Inspect the current [savepoint](../../../test/qualification/runbook.md#recover-a-completed-step)
-before deletion. For deferred verification, require separate approval for unverified GPU charges
-and set `LVX_E2E_AWS_CAMPAIGN_DEFER_VERIFICATION=1` only with approved SSO retention. Use
-`recover` under fresh approval for a current Savepoint and `resume` for Pause. Check worker absence
-and costs urgently when access returns. For [active recovery](../../../test/qualification/runbook.md#recover-active-work),
-check for a live runner, child processes, GPUs, public exposure, generator and temporary grants.
-Report the saved network, media, scaling or removal phase, passed service checks, benchmark cells
-and any uncertain submission. Use only `cleanup` for project teardown. Never resume tests after
-project deletion starts. Check the final inventory even if the bootstrap stack is gone. Only enable
-`LVX_E2E_AWS_CAMPAIGN_HOLD_ACTIVE=1` with separate approval for ongoing compute and access.
-Never resubmit an uncertain command. Without a valid continuation point, prioritize cleanup.
-Never restart an interrupted mutation on the assumption that login was the only failure.
+establish a pause. Check the durable campaign record. Ask separately about SSO retention when a long
+run may cross a login renewal. Use `on-sso-expiry` for SSO alone or `on-audit-or-sso` when both
+cases are approved. Report the completed rows, any blocked reset, remaining images and idle charges.
+Inspect the current [savepoint](../../../test/qualification/runbook.md#recover-a-completed-step)
+before deletion. For deferred verification, require separate approval for unverified GPU charges and
+set `LVX_E2E_AWS_CAMPAIGN_DEFER_VERIFICATION=1` only with approved SSO retention. Use `recover`
+under fresh approval for a current Savepoint and `resume` for Pause. Check worker absence and costs
+urgently when access returns. For
+[active recovery](../../../test/qualification/runbook.md#recover-active-work), check for a live
+runner, child processes, GPUs, public exposure, generator and temporary grants. Report the saved
+network, media, scaling or removal phase, passed service checks, benchmark cells and any uncertain
+submission. Use only `cleanup` for project teardown. Never resume tests after project deletion
+starts. Check the final inventory even if the bootstrap stack is gone. Only enable
+`LVX_E2E_AWS_CAMPAIGN_HOLD_ACTIVE=1` with separate approval for ongoing compute and access. Never
+resubmit an uncertain command. Without a valid continuation point, prioritize cleanup. Never restart
+an interrupted mutation on the assumption that login was the only failure.
 
 A setup, staging or build failure blocks the group. Continue after an isolated assertion failure
 only when the runner verifies the reset. Stop on lost access, unsafe failures, exhausted limits or

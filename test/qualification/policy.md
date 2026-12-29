@@ -94,6 +94,11 @@ numbering do not promote a runtime automatically.
 
 ### Qualification modes
 
+Review [the remaining queue](runbook.md#review-the-qualification-queue) before each attempt.
+Keep the original evidence and candidate revision for every pass. Approve spending and time
+limits independently. Uncapped spending requires an explicit decision. Resource limits, operation
+timeouts, current prices, monitoring, cleanup reserves and retention approvals still apply.
+
 **Placement and capacity.** [Plan four available zones](runbook.md#choose-qualification-zones) for
 fresh workload tests, or three where only three are available. Check offerings for all required
 instance types. A shared campaign may [retry an image batch](runbook.md#retry-image-worker-capacity)
@@ -110,9 +115,13 @@ what was reused and why, or rerun the regression. Never relabel an earlier pass.
 **Runtime compatibility.** Use one [shared campaign](runbook.md#shared-compatibility-campaign) for
 an approved group of representative rows. Keep separate image builds on each specified GPU. An AMI
 built on G5 and served on G6 would leave the G6 build untested. Reuse staged weights only for the
-same repository and revision. Run up to two image workers within the approved limits. A failed batch
-stops the campaign before any service starts. Test services sequentially after all image workers
-have terminated. Each row owns its service, endpoint, key, load generator, measurements, applicable
+same repository and revision. Use [automatic scheduling](runbook.md#shared-compatibility-campaign)
+within the approved limits. Run up to two initial image workers. Once that batch verifies, one
+detached worker can run alongside a single-instance service. Confirm worker termination before
+scaling. Keep one deployment writer and one service at a time. A shared failure or uncertain launch
+stops the campaign.
+
+Each row owns its service, endpoint, key, load generator, measurements, applicable
 reasoning and media probes, and two-instance overlap. Check startup, authentication, streaming,
 context, execution precision, privacy and no-op deployment on every row.
 

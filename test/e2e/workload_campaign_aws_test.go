@@ -20,7 +20,6 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
-	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -111,7 +110,11 @@ func TestWorkloadCampaignAWS(t *testing.T) {
 		scope: liveInventoryScope{ProjectID: project.ProjectID, Region: project.Region, Profile: project.Profile},
 		dir:   dir, budget: budget, models: make(map[string]string), configs: make(map[string]liveScenarioPreflightConfig),
 	}
-	c.concurrency, _ = strconv.Atoi(os.Getenv(envBuildConcurrency)) // validated by loadSharedRows
+	c.concurrency, c.pipeline, err = campaignSchedule(os.Getenv, len(specs))
+	c.inheritSchedule = action != "" && os.Getenv(envPipeline) == "" && retain != "after-builds"
+	if err != nil {
+		t.Fatal(err)
+	}
 	c.ready = make(map[string]campaignImage)
 	p, s, err := c.read()
 	if err != nil {
@@ -147,7 +150,9 @@ func TestWorkloadCampaignAWS(t *testing.T) {
 	c.base.MaxGPUInstances, c.base.MaxGVTvCPUs = 0, 0
 	// Verify ownership before arming cleanup. A rejected continuation must
 	// leave the paused checkpoint intact, including when credentials expired.
-	handoff, cancel := context.WithDeadline(t.Context(), budget.WorkDeadline)
+	handoff, stopHandoff := budget.workContext(t.Context())
+	defer stopHandoff()
+	handoff, cancel := context.WithTimeout(handoff, 30*time.Minute)
 	defer cancel()
 	var previous *campaignResult
 	if action != "" {
@@ -222,7 +227,8 @@ func TestWorkloadCampaignAWS(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Logf("campaign source=%s CLI sha256=%s sidecar sha256=%s manifest=%s", strings.TrimSpace(string(commit)), cliHash, sidecar, specs[0].ManifestSHA256)
-	actions := campaignActions{owner: &c, pauseCapacity: capacitySetting == "1",
+	events := campaignEvents{}
+	actions := campaignActions{admit: c.admitBatch, pipeline: c.pipeline, owner: &c, pauseCapacity: capacitySetting == "1",
 		snapshot: func(reason string) (*campaignPause, error) {
 			cp, err := c.localSavepoint(dir, reason)
 			if err != nil {
@@ -234,7 +240,14 @@ func TestWorkloadCampaignAWS(t *testing.T) {
 		previous:          previous, cleanupOnly: action == "cleanup", retain: retain,
 		setup: c.setup, build: c.build, row: c.row, teardown: c.teardown, save: func(r campaignResult) error {
 			r.BuildConcurrency, r.CLIHash, r.SidecarHash = c.concurrency, cliHash, sidecar
-			return r.save(dir)
+			if err := r.save(dir); err != nil {
+				return err
+			}
+			if events != nil && events.record(c.dir, r) != nil {
+				t.Log("Cannot record campaign transitions. Check campaign.json for status.")
+				events = nil
+			}
+			return nil
 		},
 	}
 	if pauseOnSSO(retain) {
@@ -252,27 +265,36 @@ func TestWorkloadCampaignAWS(t *testing.T) {
 		}
 		return c.checkpoint(ctx, dir, reason)
 	}
+	t.Logf("Campaign scheduling: up to %d image workers, automatic scheduling %t, one service at a time", c.concurrency, c.pipeline)
 	work := t.Context()
 	if !actions.cleanupOnly {
-		work = startWorkWindow(t, c.dir, &budget, specs[0].CleanupTimeout, true)
+		work = startWorkWindow(t, c.dir, &budget, specs[0].CleanupTimeout, true, project)
 		c.budget = budget
 	}
 	err = executeCampaign(work, strings.TrimSpace(string(commit)), specs, budget, actions)
+	if errors.Is(err, errReadExpired) || errors.Is(err, errCampaignSSO) || errors.Is(err, errActiveExpired) {
+		budget.observeAccess(err)
+	}
 	if err != nil {
 		t.Fatal(err)
 	}
 }
 
 type sharedWorkloadProject struct {
-	capacity      *capacityBatch
-	change        *campaignPause
-	specs         []workloadMatrixSpec
-	cleanupOnly   bool
-	disableActive bool
-	campaignDir   string
-	holdActive    bool
-	active        *campaignActive
-	publish       func(*campaignPause) error
+	pipeline        bool
+	inheritSchedule bool
+	next            *workloadMatrixSpec
+	served          int
+	reportBuild     func(string, time.Time) error
+	capacity        *capacityBatch
+	change          *campaignPause
+	specs           []workloadMatrixSpec
+	cleanupOnly     bool
+	disableActive   bool
+	campaignDir     string
+	holdActive      bool
+	active          *campaignActive
+	publish         func(*campaignPause) error
 	workloadRun
 	concurrency, ceiling           int
 	ready                          map[string]campaignImage
@@ -335,7 +357,10 @@ func (c *sharedWorkloadProject) preflight(ctx context.Context, cfg liveScenarioP
 		return r
 	}})
 	if err != nil && expired && ctx.Err() == nil {
-		return errCampaignSSO
+		err = errCampaignSSO
+	}
+	if err == nil || expired {
+		c.budget.observeAccess(err)
 	}
 	return err
 }
@@ -437,6 +462,14 @@ func (c *sharedWorkloadProject) row(ctx context.Context, spec workloadMatrixSpec
 		c.rowStarted = c.active.Started
 	}
 	cfg := c.configs[spec.Row.ID]
+	if c.active != nil && c.active.Prefetch != nil {
+		if err := c.finishPrefetch(ctx, spec); err != nil {
+			if errors.Is(err, errActiveExpired) {
+				return "IN PROGRESS", err
+			}
+			return "BLOCKED", err
+		}
+	}
 	p, st, err := c.read()
 	if err != nil || c.verifyImages(p, st) != nil {
 		return "BLOCKED", fmt.Errorf("campaign images changed before serving")

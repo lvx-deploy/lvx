@@ -79,7 +79,7 @@ approval.
 ## Freeze the scope
 
 Record the explicitly authorized account/profile/region, disposable project, model/runtime pins,
-maximum resources and vCPUs, spending ceiling, cleanup reserve, owner and any time limit. A previous
+maximum resources and vCPUs, spending choice, cleanup reserve, owner and any time limit. A previous
 run's identity, budget, or permission is not authorization for a new run. Run offline
 tests/build/vet, freeze a clean reviewed candidate, and retain source and binary hashes. A reviewed
 diagnostic patch must be disclosed and does not replace the final clean-candidate gate.
@@ -136,6 +136,9 @@ private, including logs and local project configuration.
 | `project/lvx-state.yaml`          | Observed resources and operation journals after bootstrap                         |
 | `campaign.json` or `results.json` | Link to shared progress or isolated results once the runner writes them           |
 | `evidence/work-window.json`       | Budget, cutoff, control requests and accepted deadline changes                    |
+| `evidence/heartbeat.json`        | Runner liveness, region, last AWS check and optional cached SSO expiry            |
+| `evidence/progress.jsonl`        | Timestamped campaign events or isolated workload steps                             |
+| `evidence/<row>/progress.jsonl`  | Service steps for a shared campaign                                               |
 | `logs/runner.log`                 | Private output from the launch commands below                                     |
 | `evidence/`                       | Original results, diagnostics and numbered snapshots, including pre-cleanup state |
 
@@ -196,7 +199,7 @@ long phases. If renewal fails, request sign-in promptly and recheck both access 
 ### Confirm the work window
 
 **Run to completion by default.** For a shared campaign or isolated workload, approve the rows,
-resource limits, spending ceiling and separate cleanup reserves. Set the start time immediately
+resource limits, spending choice and separate cleanup reserves. Set the start time immediately
 before bootstrap or continuation. Leave both optional deadline variables unset. Use runtime
 forecasts for planning. Never skip a row or start teardown based on a forecast or cached credential
 lifetime.
@@ -209,8 +212,16 @@ unset LVX_E2E_AWS_WORKLOAD_APPROVED_MINUTES LVX_E2E_AWS_WORKLOAD_DEADLINE_UTC
 python3 scripts/qualification_window.py check
 ```
 
-Report the mode, spending ceiling, estimated cutoff, cleanup time and cost reserve. Stop on a
-mismatch. The runner deducts fixed costs, the cleanup reserve and one cent for rounding from the
+**Optional spending ceiling.** Set a positive whole-dollar ceiling or explicitly approve
+`LVX_E2E_AWS_WORKLOAD_UNCAPPED=1` and unset `LVX_E2E_AWS_WORKLOAD_CEILING_USD`. Missing or
+conflicting choices block launch. Uncapped spending has no automatic cost cutoff. Record the
+operator responsible for monitoring, price all resources and reserve cleanup time and money. With
+both limits off, use `QUALIFICATION_TEST_TIMEOUT=0`. Individual operation timeouts, quota, capacity
+retry limits, pause, abort and final inventory still apply. The supervised recovery scenario keeps
+its own finite limits.
+
+Report both choices, any cutoff, cleanup time and cost reserve. Stop on a mismatch. With a finite
+ceiling, the runner deducts fixed costs, the cleanup reserve and one cent for rounding from the
 ceiling. It divides the balance by the approved maximum hourly rate, rounding down to whole seconds.
 For example, $50 with $15 fixed, $10 reserved and $3.50 per hour allows 7h 8m 24s. This is a
 conservative spending estimate, not a live billing measurement. AWS charges can exceed the estimate.
@@ -230,7 +241,53 @@ without unsetting the pair. Report both durations, the deadline, estimated cost 
 The duration must match exactly and cannot exceed 24 hours. Record the original approval separately.
 Neither check can detect two matching but incorrect inputs.
 
+### Watch a qualification
+
+From the active CLI checkout, open a second terminal after the runner starts its work window.
+
+```bash
+python3 -B scripts/qualification_monitor.py
+```
+
+The monitor finds the active workspace under `../qualification-evidence/` and refreshes every
+five seconds. Press **Ctrl-C** to close the monitor. The runner keeps working. If more than one
+run is active, pass the workspace containing `workspace.json`. A resumed campaign keeps the same
+workspace. The monitor reads its newest work window and merges events from earlier invocations.
+
+```bash
+# Watch a specific workspace.
+python3 -B scripts/qualification_monitor.py "$RUN"
+
+# Print the most recent snapshot, including a finished run.
+python3 -B scripts/qualification_monitor.py --latest --once
+
+# Print the merged campaign and service history in UTC.
+python3 -B scripts/qualification_monitor.py "$RUN" --events
+```
+
+The monitor reads private local records. It makes no AWS calls and sends no commands. When piped,
+it prints one snapshot. The image column reports build results. A passed build can remain in the
+history after the row reset removes its AMI. Open operation times run from the last recorded start.
+Work time and the peak cost estimate cover the selected invocation, including its fixed cost and
+cleanup reserve. Check AWS billing separately.
+
+The runner writes a heartbeat every five seconds through normal teardown. A gap of 30 seconds
+marks the heartbeat stale. A fresh heartbeat confirms only that the runner can publish updates.
+Check the operation separately if no checkpoint advances for 30 minutes. A closed work window
+can still have cleanup in progress. Confirm final inventory before declaring cleanup complete.
+
+The AWS line shows the last recorded access check. The runner reads only the expiration time
+from the selected profile's local SSO token cache when available. The monitor warns with 30
+minutes left. Cached role credentials can outlive the SSO token, and token refresh can fail.
+[Check renewal independently](#qualification-credentials). Older workspaces can lack a heartbeat.
+For bootstrap, early preflight or standalone cleanup, follow `logs/runner.log` and `campaign.json`.
+
 ### Control an active run
+
+Every 15 minutes the runner reports elapsed costs at the approved peak rate, including fixed costs
+and cleanup. After 30 minutes without a campaign checkpoint, check worker and service progress. A
+quiet build can still be healthy. Only the operation timeout or an approved limit stops work
+automatically based on elapsed time.
 
 Use a second terminal on the runner's machine under the same account. Use the private directory
 printed by the runner. Fresh runs use `$RUN/evidence`. On resume use the new `continuation-*`
@@ -274,10 +331,20 @@ pause or teardown.
 
 ### Extend an active work window
 
-Only runs with an explicit time limit accept deadline extensions. The spending ceiling stays fixed.
-Completion mode already uses the available work budget. A reminder in the verbose runner log appears
-when 30 minutes or less remain. Continue testing while requesting a decision. The original deadline
-applies until the runner accepts an extension.
+Only an explicit time limit accepts a deadline extension. To increase a finite spending ceiling,
+preview the new **total** in whole US dollars. Get explicit approval for the new total and exact run
+before submitting it. The original prices, start and cleanup reserve stay fixed. In completion mode
+this moves the estimated spending cutoff. An explicit deadline needs a separate extension.
+
+```bash
+python3 scripts/qualification_window.py raise "$WINDOW" --usd "$NEW_TOTAL"
+python3 scripts/qualification_window.py raise "$WINDOW" --usd "$NEW_TOTAL" --approve --run-id "$RUN_ID"
+python3 scripts/qualification_window.py status "$WINDOW"
+```
+
+A finite cutoff remains in force until the runner confirms the change. A reminder in the verbose
+runner log appears when 30 minutes or less remain. Continue testing while requesting a decision. The
+original deadline applies until the runner accepts an extension.
 
 1. In a second terminal, use the frozen checkout and the private directory printed in the runner's
    work window message. Fresh runs use `$RUN/evidence`. A resumed campaign uses its new
@@ -304,12 +371,12 @@ python3 scripts/qualification_window.py extend "$WINDOW" --until "$UNTIL" \
 python3 scripts/qualification_window.py status "$WINDOW"
 ```
 
-`Latest` is the maximum possible deadline under the original cost estimate, the 24-hour work limit
-and the outer Go test timeout minus cleanup. It grants no approval. Leave room in the outer timeout
-and spending ceiling at launch if extensions may be needed. The local control socket exists only for
-this invocation. Accepted changes preserve the original start time, prices, spending ceiling,
-cleanup reserve and individual operation timeouts. The runner records the previous and new
-deadlines, acceptance time and total estimate in the private evidence.
+`Latest` is the maximum possible deadline under the current spending choice, the 24-hour explicit
+time limit and the outer Go test timeout minus cleanup. It grants no approval. Leave room in the
+outer timeout and spending ceiling at launch if extensions may be needed. The local control socket
+exists only for this invocation. Accepted changes preserve the original start time, prices, cleanup
+reserve and individual operation timeouts. The runner records the previous and new deadlines,
+acceptance time and total estimate in the private evidence.
 
 A closed, expired or paused run cannot be extended. Use the existing
 [resume procedure](#pause-or-resume-a-shared-campaign) for a verified pause. Cleanup-only actions
@@ -341,7 +408,8 @@ SHA-256.
 
 | Workload variables                                                                                            | Required meaning                                                                 |
 | ------------------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------- |
-| `LVX_E2E_AWS_WORKLOAD_CEILING_USD`                                                                            | Required positive integer USD spending ceiling                                   |
+| `LVX_E2E_AWS_WORKLOAD_CEILING_USD`                                                                            | Positive integer USD ceiling unless uncapped spending was approved               |
+| `LVX_E2E_AWS_WORKLOAD_UNCAPPED`                                                                               | `1` only with explicit approval and no USD ceiling                               |
 | `LVX_E2E_AWS_WORKLOAD_HOURLY_CENTS`, `LVX_E2E_AWS_WORKLOAD_FIXED_CENTS`, `LVX_E2E_AWS_WORKLOAD_RESERVE_CENTS` | Reviewed worst-case prices and cleanup allowance, including concurrent resources |
 | `LVX_E2E_AWS_WORKLOAD_APPROVED_MINUTES`                                                                       | Optional approved work minutes, only with the deadline                           |
 | `LVX_E2E_AWS_WORKLOAD_STARTED_UTC`, `LVX_E2E_AWS_WORKLOAD_DEADLINE_UTC`                                       | Required start and optional deadline in UTC (`YYYY-MM-DDTHH:MM:SSZ`)             |
@@ -398,6 +466,31 @@ scenarios owns a disposable project through teardown and inventory.
 | [Concurrent services](../e2e/concurrent_services_aws_test.go) | `LVX_E2E_AWS_RUN_CONCURRENT_SERVICES=1` | One READY image, settled edge, two pending service/endpoint/key branches with distinct paths, two-GPU ceiling |
 | [Model diversity](../e2e/model_diversity_aws_test.go)         | `LVX_E2E_AWS_RUN_MODEL_DIVERSITY=1`     | One pending pinned TinyLlama image, edge disabled, one-GPU ceiling, Docker Hub token                          |
 
+### Review the qualification queue
+
+Run this in the active source checkout before preparing a new project.
+
+```bash
+python3 scripts/qualification_queue.py 0.36.0
+```
+
+The read-only command reconstructs the queue from private evidence across attempts and
+continuations. It checks the manifest, model and runtime pins, complete sequence of passing checks,
+recorded binary hashes and cleanup results. Review older revisions against the current diff,
+including any cleanup exceptions in the runtime summary. A cleanup warning can refer to an older
+attempt with a separately verified teardown. A pass belongs to its original revision. Use
+`--retest ROW` for each affected row or `--json` for the full source revisions. The command proposes
+longer service windows first, then higher peak vCPU demand. Keep regression separate. Review model
+access and capacity before approving the final order. No queue command starts AWS work, grants
+approval or changes a frozen workspace.
+
+For planning, `--json` includes approximate instance time by phase for each passing row. Add one
+`--rate TYPE=CENTS` per instance type, including `c6i.large`, to estimate compute at reviewed hourly
+prices. Each worker gets its full batch duration. The extra service GPU gets the overlap phase, and
+the generator gets the media and measurement phases. These timings can include waits or omit time
+between phases. They exclude shared infrastructure, CPU staging, failed attempts, retention and some
+cleanup. Keep the conservative peak estimate for enforcing a finite ceiling.
+
 ### Shared compatibility campaign
 
 Use [TestWorkloadCampaignAWS](../e2e/workload_campaign_aws_test.go) for one approved group of
@@ -413,7 +506,7 @@ any earlier evidence before counting the campaign toward promotion.
    overlap, temporary load generators, retries and cleanup. Approve the build concurrency and the
    [CPU staging worker](../../docs/03-guides/staging-and-image-build.md#choose-a-staging-worker)
    when two workers need the same new checkpoint. Check both Standard and G/VT quotas. Use one set
-   of the workload budget variables above. Require a finite USD ceiling and
+   of the workload budget variables above. Record the spending choice and
    [confirm the work window](#confirm-the-work-window). Start the clock immediately before
    bootstrap. Include row resets in work time and reserve separate time and money for teardown.
 3. Initialize and bootstrap one disposable project. Configure Docker Hub and any required Hugging
@@ -425,16 +518,17 @@ any earlier evidence before counting the campaign toward promotion.
    owns cleanup of any partial bootstrap or rejected initial handoff. Confirm identity before
    recovering such a project.
 
-| Variable                               | Required value                                                   |
-| -------------------------------------- | ---------------------------------------------------------------- |
-| `LVX_E2E_AWS_RUN_WORKLOAD_CAMPAIGN`    | `1` in addition to `LVX_E2E_AWS=1`                               |
-| `LVX_E2E_AWS_CAMPAIGN_COMMIT`          | Reviewed full source commit                                      |
-| `LVX_E2E_AWS_CAMPAIGN_MANIFEST_SHA256` | Reviewed SHA-256 of the tracked manifest                         |
-| `LVX_E2E_AWS_WORKLOAD_MANIFEST`        | Explicit filename, for example `vllm-0.36.0.json`                |
-| `LVX_E2E_AWS_WORKLOAD_ROWS`            | Ordered distinct IDs, for example `general-g5,general-g6`        |
-| `LVX_E2E_AWS_BUILD_CONCURRENCY`        | Required. Set `1` for serial builds or `2` for up to two workers |
-| `LVX_E2E_AWS_MAX_GPU_INSTANCES`        | Highest approved row maximum, two for this pair                  |
-| `LVX_E2E_AWS_MAX_GVT_VCPUS`            | Highest approved row maximum, 16 for this pair                   |
+| Variable                               | Required value                                                  |
+| -------------------------------------- | --------------------------------------------------------------- |
+| `LVX_E2E_AWS_RUN_WORKLOAD_CAMPAIGN`    | `1` in addition to `LVX_E2E_AWS=1`                              |
+| `LVX_E2E_AWS_CAMPAIGN_COMMIT`          | Reviewed full source commit                                     |
+| `LVX_E2E_AWS_CAMPAIGN_MANIFEST_SHA256` | Reviewed SHA-256 of the tracked manifest                        |
+| `LVX_E2E_AWS_WORKLOAD_MANIFEST`        | Explicit filename, for example `vllm-0.36.0.json`               |
+| `LVX_E2E_AWS_WORKLOAD_ROWS`            | Ordered distinct IDs, for example `general-g5,general-g6`       |
+| `LVX_E2E_AWS_BUILD_CONCURRENCY`        | Optional. Up to `2` workers by default. Set `1` for serial work |
+| `LVX_E2E_AWS_CAMPAIGN_PIPELINE`        | Optional. Set `0` to finish all builds before testing services  |
+| `LVX_E2E_AWS_MAX_GPU_INSTANCES`        | Highest approved row maximum, two for this pair                 |
+| `LVX_E2E_AWS_MAX_GVT_VCPUS`            | Highest approved row maximum, 16 for this pair                  |
 
 Unset `LVX_E2E_AWS_RUN_WORKLOAD_MATRIX`, `LVX_E2E_AWS_WORKLOAD_ROW`, `LVX_E2E_AWS_WORKLOAD_REVISION`
 and `LVX_E2E_AWS_PREFLIGHT_INSTANCE_TYPE`. The manifest supplies each row's revision, instance type,
@@ -451,11 +545,31 @@ python3 scripts/qualification-env.py --dockerhub -- go test ./test/e2e \
   tee -a "$RUN/logs/runner.log"
 ```
 
-**Build order.** The runner deploys the foundation and single-NAT edge once. It takes the next one
-or two images in the approved order. Before each batch it checks regional usage and EC2 instance
-metadata. If only the first worker fits, it builds that image alone. If the first cannot fit, the
-campaign stops. Strict preflight checks the exact image IDs, types and combined demand again before
-launch. If the batch no longer fits, preflight blocks it.
+**Automatic scheduling.** Leave both scheduling variables unset for normal campaigns. The runner
+deploys the foundation and single-NAT edge once. It selects the next one or two images in the
+approved order using regional usage, instance sizes and the approved resource limits. If only the
+first fits, it builds that image alone. If the first cannot fit, the campaign stops. Strict
+preflight checks the exact image IDs, types and combined demand again before launch.
+
+Each batch shares a deployment journal. Both workers in a pair must finish and pass verification
+before the first service starts. For example, if `large` and `gemma` build together, the runner can
+build `llama` during the `large` service checks. It tests services in the approved order.
+
+After the service passes its no-op check, the runner rechecks capacity. It can start one detached
+image worker during the remaining single-instance checks and measurement. Insufficient capacity
+defers the build. Only one CLI process changes the project at a time. Recovery checks both the
+worker receipt and the service checkpoint. The runner verifies the AMI, sidecar, worker termination
+and shared resources before scaling the service to two instances. The service remains billable while
+waiting for a slow build. Record concurrent work when comparing measurements.
+
+A pending pause prevents new builds and drains admitted work to a verified idle boundary. A failed
+launch alongside a service stops the run because idle retry checks require an empty fleet.
+
+**Scheduling overrides.** Set `LVX_E2E_AWS_BUILD_CONCURRENCY=1` to build and test one row at a time
+without a concurrent worker. For measurements without background builds, set
+`LVX_E2E_AWS_CAMPAIGN_PIPELINE=0` to build all images first. The `after-builds` pause selects that
+order automatically. On recovery, keep the same worker limit. Leave the pipeline variable unset to
+reuse the recorded build and service order.
 
 With concurrency `2`, G5 and G6 need 4 + 8 = 12 G/VT vCPUs for their builds. The approved peak
 remains 16 because the G6 service test briefly uses two instances. A shared checkpoint is staged
@@ -464,10 +578,10 @@ workers in parallel. Later batches reuse ready weights only for the same reposit
 Use one image deployment per batch. The runner detaches and resumes the same operation to verify
 worker identities. Never run competing deploys in the project.
 
-**Service order.** All builds must pass and their workers must terminate before serving starts.
-Deploy, measure and remove one service, endpoint and key at a time. The reset deletes that row's
-image and dependents. It checks the exact remaining AMIs and snapshots, verifies the shared network,
-storage, model pins and cached runtime, and requires a clean audit and no-op plan.
+**Service order.** Deploy, measure and remove one service, endpoint and key at a time. The reset
+deletes that row's image and dependents. It checks the exact remaining AMIs and snapshots, verifies
+the shared network, storage, model pins and cached runtime, and requires a clean audit and no-op
+plan.
 
 #### Retry image worker capacity
 
