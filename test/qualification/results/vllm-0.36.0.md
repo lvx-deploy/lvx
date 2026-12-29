@@ -1,6 +1,6 @@
 # vLLM 0.36.0 qualification
 
-**December 28, 2026 · Full qualification recommended.** Promotion decision **PENDING**. AWS
+**December 29, 2026 · Full qualification recommended.** Promotion decision **PENDING**. AWS
 qualification **INCOMPLETE**. The [T4 regression](#aws-t4-regression) passed. The
 [first G5/G6 pilot](#aws-g5-and-g6-pilot) built both images but stopped at the project audit.
 [EC2 capacity blocked the retry](#g5-and-g6-capacity-retry). In [Ohio](#ohio-g5-and-g6-pilot), G5
@@ -10,7 +10,8 @@ access before service testing. Cleanup passed after sign-in. The
 cleanup. The [Qwen 4B and Ministral run](#ohio-qwen-4b-and-ministral) built both images, then a
 runner error blocked Qwen overlap before the Ministral service ran.
 [Ohio capacity blocked the retry](#ohio-qwen-4b-and-ministral-capacity-retry) before either worker
-launched. Three of eight configurations have passed across the recorded revisions.
+launched. [Northern Virginia](#northern-virginia-qwen-4b-and-ministral) passed both rows and final
+cleanup. **Five of eight configurations have passed** across the recorded revisions.
 
 The recommended default remains `vllm@v0.34.0`. Two stable releases have shipped since that default.
 [The 0.36.0 review](https://github.com/lvx-deploy/lvx/issues/8) includes changes from
@@ -365,8 +366,8 @@ NOT RUN.**
 Offline replay reproduced the checkpoint rejection. The corrected guard accepted the captured scope
 and required the exact authentication operation alongside a matching serving operation. Tests
 rejected unrelated components, mismatched identifiers, wrong actions and standalone authentication
-changes. The correction still needs live verification. No evidence from this failure indicates a
-vLLM incompatibility.
+changes. The [Virginia run](#northern-virginia-qwen-4b-and-ministral) later verified this
+correction. No evidence from this failure indicates a vLLM incompatibility.
 
 **Final teardown PASS.** The project cascade and checks took 46m 25s. Cleanup waited for the
 in-flight deployment, then removed the service and remaining project. The pre-delete and post-delete
@@ -398,8 +399,8 @@ EC2 returned `InsufficientInstanceCapacity` for the Qwen `g6.xlarge` worker in a
 Neither worker launched. No model staging or image creation occurred. This attempt provides no
 evidence about capacity for the Ministral `g6.2xlarge` worker.
 
-**Service tests NOT RUN.** Neither service, endpoint nor load generator launched. The corrected
-overlap guard still needs live verification.
+**Service tests NOT RUN.** Neither service, endpoint nor load generator launched. This attempt did
+not exercise the corrected overlap guard.
 
 **Post-delete audit FAIL.** Teardown took 2m 13s. The pre-delete audit passed and the cascade
 removed the project infrastructure. Both post-delete audit attempts reported a missing bootstrap.
@@ -412,6 +413,76 @@ audit from using operator credentials after bootstrap removal. A local correctio
 unowned record only after successful project deletion. Replay then allowed the operator scan. Tests
 preserved explicit models, image references, journals and staging activity. This change came after
 the tested revision and still needs live verification.
+
+### Northern Virginia Qwen 4B and Ministral
+
+**December 29, 2026 UTC · PASS.** Candidate `d9188b4264b1a9d787f11115ee799dc16e0cc806` passed the
+offline suite, build, vet and live preflight. Maintainer review and promotion remain **PENDING**.
+The [T4 regression](#aws-t4-regression) covers the separate lifecycle tests on its original
+revision.
+
+- CLI SHA-256 was `86608a9fd94c13f7323508a22600ba516c5b713f79c511a2316ff3acd6ad0051`.
+- Linux AMD64 `lvx-auth` SHA-256 was
+  `bc4d385f870cdf91e5988027f0f88263ff522f17a18eaa8893ef69b9b5a6b5b4`.
+- The [0.36.0 manifest](../../e2e/testdata/qualification/campaigns/vllm-0.36.0.json) retained
+  SHA-256 `0062245b117ec4e292696a5c35b6e694ba893ea1ce895ea300b8f2f9a94b4d11`, the
+  [Ohio model revisions](#ohio-qwen-4b-and-ministral) and vLLM `v0.36.0` digest
+  `sha256:690e6f539ad5745f0637f6eb0aff180733778e80c3a15fbed66952b131456aa2`.
+- One project used four zones in `us-east-1`, two concurrent image workers, then sequential service
+  tests with peaks of two GPUs and 16 G/VT vCPUs. Each service used a temporary public HTTP
+  endpoint, disposable key, synthetic requests and one `c6i.large` generator during measurement.
+- The $50 estimated ceiling included $10 and two hours for cleanup. The runner used $15 fixed and
+  $3.50 per hour with no separate work deadline. Initialization through final teardown took about 6h
+  13m. No extension or pause was needed. Actual charges are unknown.
+
+**Setup and builds PASS.** Network setup took 4m 29s. Each GPU worker staged its own weights. The
+parallel batch took 93m 16s including detach and resume. Both workers launched in the same zone on
+the first submission. Verification took 6m 56s and confirmed the sidecar, AMIs, snapshots, worker
+termination and shared project. The run did not exercise the pre-launch capacity retry, capacity
+pause or cleanup of an unstarted model.
+
+**Services PASS.** Both rows used the same instance type for building and serving, with L4 GPUs,
+BF16 execution and an 8,192-token context. Authenticated inference and streaming, usage and
+operational privacy, CUDA startup, context limits, no-op deploy and text-only media rejection
+without fetching passed. Qwen also passed reasoning. Ministral used native FP8 weights and had no
+reasoning check. Neither row required a runtime configuration change.
+
+| Row                     | Instance     | Checks | Deploy and resume | Measurement | Overlap |   Reset |    Total |
+| ----------------------- | ------------ | -----: | ----------------: | ----------: | ------: | ------: | -------: |
+| Qwen3.5 4B              | `g6.xlarge`  |  12/12 |           34m 52s |      7m 22s | 46m 52s | 13m 01s | 103m 30s |
+| Ministral 3 8B Instruct | `g6.2xlarge` |  11/11 |           57m 13s |     14m 22s | 72m 52s | 13m 08s | 158m 32s |
+
+Auto Scaling recovered from capacity rejections during Qwen startup and both scale-ups. The
+corrected checkpoint guard accepted the Qwen service and its companion authentication update. Both
+rows verified readiness, startup precision, inference with two instances, scale-down and restoration
+of AZ rebalancing. Each reset removed the service, temporary access and image and verified the
+shared project. The first reset preserved the Ministral image, weights and runtime cache.
+
+**Warm measurements PASS.** Each cell used one serving instance, five warmups, 30 measured requests
+and a 256-token output limit. All 300 measured requests succeeded. All Qwen responses and 143
+Ministral responses ended early. The other seven Ministral responses reached the limit. The
+generator used Transformers 5.22.0 with the pinned tokenizers and the `mistral-common` backend for
+Ministral.
+
+| Model     | Input tokens | Concurrency | Output tokens | Output tokens/s | Median latency (ms) | p95 latency (ms) |
+| --------- | ------------ | ----------: | ------------- | --------------: | ------------------: | ---------------: |
+| Qwen      | 510          |           1 | 13–82         |            27.5 |               1,838 |            2,752 |
+| Qwen      | 509–510      |           4 | 20–93         |            91.1 |               2,357 |            3,320 |
+| Qwen      | 509–510      |           8 | 13–103        |           144.9 |               3,090 |            4,215 |
+| Qwen      | 4,096–4,097  |           1 | 30–216        |            21.9 |               2,995 |            3,993 |
+| Qwen      | 4,096–4,097  |           4 | 13–105        |            49.8 |               5,179 |            7,505 |
+| Ministral | 514          |           1 | 63–256        |            25.8 |               4,641 |            9,180 |
+| Ministral | 513–514      |           4 | 76–256        |            89.0 |               4,676 |           10,216 |
+| Ministral | 513–514      |           8 | 63–256        |           143.5 |               5,878 |           10,629 |
+| Ministral | 4,100–4,101  |           1 | 95–256        |            21.9 |               7,881 |           10,925 |
+| Ministral | 4,100–4,101  |           4 | 77–242        |            54.1 |              10,394 |           15,200 |
+
+**Final teardown PASS.** Direct SSO renewal returned `InvalidGrant` during the final reset. The
+runner kept access through the existing CLI role. A fresh SDK session succeeded after sign-in. The
+cascade and checks took 2m 32s. Both audits, scoped discovery and 41 independent inventory queries
+passed. The 11 remaining tags referred to eight terminated or absent instances, two absent snapshots
+and a deleted NAT gateway. No live project resources remained. No manual deletion was needed. The
+private scan flagged no credentials or inference payloads.
 
 ## Remaining qualification
 
@@ -426,14 +497,11 @@ sequences for both 9B comparisons. The [0.34.0 automatic L4 fix](vllm-0.34.0.md#
 evidence for automatic use on 0.36.0.
 
 We recommend [all eight rows](../policy.md#runtime-promotions) because the shared Python and CUDA
-changes affect every family. Keep the T4, G5 and G6 passes on their recorded revisions. Through
-`e536b13`, the only change under `internal/` since the T4 run added G6 to the offline instance stub.
-The runner changes cover scheduling, recovery, controls and overlap checks. The subsequent local
-cleanup fix affects project deletion. The runtime, model pins and required checks are unchanged.
+changes affect every family. Keep the T4, G5 and G6 passes on their recorded revisions. The Virginia
+candidate added qualification controls and a project deletion fix for unstarted models. The runtime,
+model pins and required checks are unchanged.
 
-Five rows remain. Rerun `compact` and `mistral` with the corrected runner on a new reviewed
-revision. Verify the second instance, startup precision, inference, scale-down, rebalancing and
-reset before counting a pass. Test native FP8 on L40S (`large`), Llama (`llama`) and Gemma (`gemma`)
-for model loading, tokenizer and template differences. Confirm gated access before the Llama row.
-Stop on any unresolved failure or cleanup gap. Obtain separate approval for further AWS work and for
-any later promotion.
+Three rows remain. Test native FP8 on L40S (`large`), Llama (`llama`) and Gemma (`gemma`) for model
+loading, tokenizer and template differences. Confirm gated access before the Llama row. Stop on any
+unresolved failure or cleanup gap. Obtain separate approval for further AWS work and for any later
+promotion.

@@ -19,7 +19,10 @@ For qualification results, choose the summary that matches your question.
   passed.
   [Ohio capacity blocked the retry](results/vllm-0.36.0.md#ohio-qwen-4b-and-ministral-capacity-retry)
   before either worker launched. The post-delete audit failed. Independent inventory confirmed no
-  live resources remained. Five configurations remain before promotion review.
+  live resources remained.
+  [Northern Virginia](results/vllm-0.36.0.md#northern-virginia-qwen-4b-and-ministral) passed Qwen
+  4B, Ministral and final cleanup. Five of eight configurations have passed. The remaining rows are
+  `large`, `llama` and `gemma`.
 - [vLLM 0.34.0 results](results/vllm-0.34.0.md) cover tested workloads, configurations, and
   measurements.
 - [Feature coverage](results/feature-coverage.md) covers operational checks, known limitations, and
