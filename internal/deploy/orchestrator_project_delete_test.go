@@ -23,6 +23,7 @@ import (
 	"os"
 	"strings"
 	"testing"
+	"time"
 
 	"lvx-deploy/internal/defaults"
 	"lvx-deploy/internal/planner"
@@ -189,7 +190,7 @@ func TestDeployPlan_ProjectCascadeDeletesNetworkThenShellInOneInvocation(t *test
 	}
 }
 
-func TestProjectShellDeleteClearsFailedImplicitModelOnlyAfterSuccess(t *testing.T) {
+func TestProjectShellDeleteClearsImplicitModelPlaceholdersOnlyAfterSuccess(t *testing.T) {
 	t.Chdir(t.TempDir())
 	writeProjectCascadeFixture(t)
 	repo := repository.New()
@@ -197,7 +198,11 @@ func TestProjectShellDeleteClearsFailedImplicitModelOnlyAfterSuccess(t *testing.
 	if err != nil {
 		t.Fatal(err)
 	}
-	observed.Models = []state.Model{{Component: state.Component{ID: "mdl-test1234"}, Status: state.ModelStatusError, Staging: state.ModelStaging{Error: &common.StagingError{Message: "InsufficientInstanceCapacity"}}}}
+	now := time.Now().UTC()
+	observed.Models = []state.Model{
+		{Component: state.ComponentID("mdl-test1234"), Status: state.ModelStatusError, Staging: state.ModelStaging{Error: &common.StagingError{Message: "InsufficientInstanceCapacity"}}},
+		{Component: state.ComponentID("mdl-test5678"), Status: state.ModelStatusStaging, Staging: state.ModelStaging{UpdatedAt: &now}},
+	}
 	if err := repo.WriteState(observed); err != nil {
 		t.Fatal(err)
 	}
@@ -207,7 +212,7 @@ func TestProjectShellDeleteClearsFailedImplicitModelOnlyAfterSuccess(t *testing.
 		t.Fatal("expected shell failure")
 	}
 	afterFailure, err := repo.ReadState()
-	if err != nil || len(afterFailure.Models) != 1 {
+	if err != nil || len(afterFailure.Models) != 2 || afterFailure.Models[1].Status != state.ModelStatusStaging {
 		t.Fatalf("failed cleanup discarded model state: %v %+v", err, afterFailure.Models)
 	}
 	provider.shellErr = nil
@@ -235,6 +240,25 @@ func TestProjectShellDeleteClearsFailedImplicitModelOnlyAfterSuccess(t *testing.
 	}
 }
 
+func TestProjectShellPreservesStagingEvidence(t *testing.T) {
+	now := time.Now().UTC()
+	for name, staging := range map[string]state.ModelStaging{
+		"task":        {TaskID: "task"},
+		"queue":       {QueueURI: "queue"},
+		"queued":      {Status: common.StagingTaskStatusQueued},
+		"start":       {StartedAt: &now},
+		"progress":    {Progress: common.StagingProgress{Percent: 1}},
+		"destination": {Destination: common.StagingDestinationS3{Prefix: "weights/"}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			m := state.Model{Component: state.ComponentID("mdl-test1234"), Status: state.ModelStatusStaging, Staging: staging}
+			if implicitModelPlaceholder(m) {
+				t.Fatal("discarded evidence of staging")
+			}
+		})
+	}
+}
+
 func TestProjectShellPreservesOwnedOrActiveModelState(t *testing.T) {
 	models := []state.Model{
 		{Component: state.Component{ID: "mdl-explicit"}, Status: state.ModelStatusError},
@@ -242,9 +266,17 @@ func TestProjectShellPreservesOwnedOrActiveModelState(t *testing.T) {
 		{Component: state.Component{ID: "mdl-active"}, Status: state.ModelStatusError, Staging: state.ModelStaging{TaskID: "tsk-active"}},
 		{Component: state.Component{ID: "mdl-artifact"}, Status: state.ModelStatusError, Staging: state.ModelStaging{Destination: common.StagingDestinationS3{BucketName: "bucket"}}},
 		{Component: state.Component{ID: "mdl-ready"}, Status: state.ModelStatusReady},
+		{Component: state.ComponentID("mdl-journal"), Status: state.ModelStatusStaging, AWS: &state.ModelAWS{DeployJournal: &state.AWSDeployJournal{}}},
+		{Component: state.ComponentID("mdl-pending"), Status: state.ModelStatusStaging},
 	}
-	o := &Orchestrator{Project: &types.Project{Assets: types.ProjectAssets{Models: []plantypes.Model{{Component: plantypes.Component{ID: "mdl-explicit"}}}, Images: []plantypes.Image{{ModelID: "mdl-image"}}}}, StateProject: &state.Project{Models: models}}
-	o.clearFailedImplicitModelPlaceholders()
+	o := &Orchestrator{
+		Project: &types.Project{Assets: types.ProjectAssets{
+			Models: []plantypes.Model{{Component: plantypes.Component{ID: "mdl-explicit"}}},
+			Images: []plantypes.Image{{ModelID: "mdl-image"}, {ModelID: "mdl-pending"}},
+		}},
+		StateProject: &state.Project{Models: models},
+	}
+	o.clearImplicitModelPlaceholders()
 	if len(o.StateProject.Models) != len(models) {
 		t.Fatal("owned or active model state was removed")
 	}
