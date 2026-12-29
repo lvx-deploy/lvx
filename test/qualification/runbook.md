@@ -257,8 +257,8 @@ python3 scripts/qualification_window.py abort "$WINDOW" --run-id "$RUN_ID"
 **Pause a shared campaign.** Get [separate approval](#pause-or-resume-a-shared-campaign) for
 continuing idle charges, including the monitoring and cleanup owner. No automatic retention setting
 is required for this request. A pause can take time. The runner can pause after verified network
-setup, shared staging or a completed image batch. During service testing it finishes the current row
-and reset. Work remains subject to the original limits.
+setup, shared staging, a verified capacity rejection or a completed image batch. During service
+testing it finishes the current row and reset. Work remains subject to the original limits.
 
 ```bash
 python3 scripts/qualification_window.py pause "$WINDOW" --run-id "$RUN_ID" --approve-idle-charges
@@ -352,6 +352,24 @@ Estimates do not enforce AWS billing. Verify current prices, actual quota usage,
 selected-zone offerings, credential/access lifetime, required model terms/access, and any external
 DNS prerequisite. An offering is not a capacity reservation. A prerequisite block is not a pass or
 permission to change inputs.
+
+### Choose qualification zones
+
+For each fresh workload project, request approval for **four availability zones**, or **three** when
+the region has only three available. Before bootstrap, check the available regional zones in EC2
+response order and the offerings in the first four (or three). Include every GPU type, the
+`c6i.large` measurement host for representative workloads and the CPU staging worker when
+applicable. Use `lvx project init --zone-count 4` with the other approved options, or
+`--zone-count 3` in Ohio. The ordinary CLI default stays unchanged.
+
+The foundation selects the first available zones returned by EC2. The runner rejects an undersized
+plan or a missing offering. It cannot substitute a later zone by name. If the selected zones cannot
+cover the workload, stop before provisioning and review another region. For a shared campaign the
+runner checks the group before deploying networking, then checks actual public subnet zones before
+each new batch. A new region needs a new project, updated prices and quota checks, and fresh
+approval. Never change the zone count of a retained project.
+
+### Run an isolated row
 
 For an isolated row, run these commands from the frozen source after preparing the project.
 
@@ -450,6 +468,26 @@ worker identities. Never run competing deploys in the project.
 Deploy, measure and remove one service, endpoint and key at a time. The reset deletes that row's
 image and dependents. It checks the exact remaining AMIs and snapshots, verifies the shared network,
 storage, model pins and cached runtime, and requires a clean audit and no-op plan.
+
+#### Retry image worker capacity
+
+If EC2 rejects a shared image launch with `InsufficientInstanceCapacity` in every project zone, the
+runner retries the original batch after **2, 5, 10 and 15 minutes**. These are four additional
+attempts and 32 minutes of waiting at most per batch per invocation. Include this time in the
+budget. Existing cost, deadline, abort and cleanup controls stay in force. The runner keeps
+networking and any verified earlier builds in the same project.
+
+A retry requires the current launch diagnostic and saved failure to agree. The runner checks the
+exact pending image requests, unchanged pins, deployment scope, absence of active workers and
+serving resources, retained artifacts, shared infrastructure, audit, zone offerings, quota and
+strict preflight. It records a `BLOCKED` phase and saves evidence for each rejection. Once verified,
+`campaign.json` holds a savepoint during the wait. Before resubmitting it verifies the project
+again. A partial launch, uncertain submission, different failure or failed check stops retries.
+Isolated tests, CPU staging and service launches keep their own failure handling.
+
+If capacity stays unavailable, the runner tears down unless the maintainer approved a
+[capacity pause](#pause-or-resume-a-shared-campaign). The operator can also request a pause during
+backoff. Resume the same batch under fresh approval, or clean up before changing regions.
 
 **What stops the campaign.** A setup, staging or build failure blocks every service test. Preserve
 the failed batch and mark unattempted service rows `NOT RUN`. After a context or reasoning assertion
@@ -578,8 +616,15 @@ before starting the [shared campaign](#shared-compatibility-campaign), choose on
 | `on-sso-expiry`               | The frozen CLI reports expired SSO at a verified idle point described below      |
 | `on-audit-or-sso`             | Either the post-build audit failure or the SSO condition above                   |
 
-A pause requires settled networking, ready models and images where present, no pending plan,
-terminated workers and verified idle inventory. The runner checks the account, AMIs, backing
+**Capacity pause.** Separately approve idle charges and set
+`LVX_E2E_AWS_CAMPAIGN_PAUSE_ON_CAPACITY=1` to pause after the
+[capacity retries](#retry-image-worker-capacity). This setting is independent of the table above.
+The only pending work allowed at this pause is the verified, never-launched batch. The checkpoint
+records `Pending` image requests separately from `Built` AMIs. A resume revalidates the original
+requests and retries them in place. No image or service receives credit for waiting.
+
+Other idle pauses require settled networking, ready models and images where present, no pending
+plan, terminated workers and verified idle inventory. The runner checks the account, AMIs, backing
 snapshots, project instances, scaling groups, launch templates, volumes and serving resources.
 Unfinished setup or staging, incomplete builds, service failures, lost inventory access, evidence
 errors and exhausted budgets or time limits cannot produce a verified idle pause. They follow the
@@ -629,9 +674,11 @@ Use only the current original `campaign.json` after the runner has stopped. For 
 that no other operator, deployment or cleanup owns the project. A settled `Savepoint` permits a
 read-only recheck under fresh approval. `recover` verifies the frozen candidate, project files, AWS
 account, worker absence, artifacts, network, model pins, runtime cache, sidecar when applicable,
-quota, audit and no-op plan. It retries evidence collection before claiming the checkpoint. If
-verification fails, resolve that failure or use cleanup. Never resurrect an older savepoint, remove
-deletion intent or assume an orphaned resource is safe to ignore.
+quota, audit and no-op plan. A [capacity savepoint](#retry-image-worker-capacity) instead requires
+the original pending image requests and proof that no worker launched. It retries evidence
+collection before claiming the checkpoint. If verification fails, resolve that failure or use
+cleanup. Never resurrect an older savepoint, remove deletion intent or assume an orphaned resource
+is safe to ignore.
 
 #### Recover active work
 
@@ -710,21 +757,21 @@ candidate, budget, project and account before continuing.
 ```bash
 # For a verified Pause, resume the remaining work.
 unset LVX_E2E_AWS_CAMPAIGN_RETAIN LVX_E2E_AWS_CAMPAIGN_DEFER_VERIFICATION
-unset LVX_E2E_AWS_CAMPAIGN_HOLD_ACTIVE
+unset LVX_E2E_AWS_CAMPAIGN_HOLD_ACTIVE LVX_E2E_AWS_CAMPAIGN_PAUSE_ON_CAPACITY
 export LVX_E2E_AWS_CAMPAIGN_ACTION=resume
 ```
 
 ```bash
 # For a Savepoint before project teardown, reverify before continuing.
 unset LVX_E2E_AWS_CAMPAIGN_RETAIN LVX_E2E_AWS_CAMPAIGN_DEFER_VERIFICATION
-unset LVX_E2E_AWS_CAMPAIGN_HOLD_ACTIVE
+unset LVX_E2E_AWS_CAMPAIGN_HOLD_ACTIVE LVX_E2E_AWS_CAMPAIGN_PAUSE_ON_CAPACITY
 export LVX_E2E_AWS_CAMPAIGN_ACTION=recover
 ```
 
 ```bash
 # Delete the retained project or finish a previous teardown and inventory.
 unset LVX_E2E_AWS_CAMPAIGN_RETAIN LVX_E2E_AWS_CAMPAIGN_DEFER_VERIFICATION
-unset LVX_E2E_AWS_CAMPAIGN_HOLD_ACTIVE
+unset LVX_E2E_AWS_CAMPAIGN_HOLD_ACTIVE LVX_E2E_AWS_CAMPAIGN_PAUSE_ON_CAPACITY
 export LVX_E2E_AWS_CAMPAIGN_ACTION=cleanup
 ```
 

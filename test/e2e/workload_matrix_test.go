@@ -194,6 +194,21 @@ func TestWorkloadImageMatchesCampaignExpectations(t *testing.T) {
 	}
 }
 
+func qualificationImageFixture(spec workloadMatrixSpec) plan.Image {
+	row, campaign := spec.Row, spec.Campaign
+
+	pipeline := ""
+	if row.TextOnly {
+		pipeline = "image-text-to-text"
+	}
+	if row.ReasoningParser == "gemma4" {
+		pipeline = "any-to-any"
+	}
+	hf := &common.ModelSourceHuggingFace{RepoID: row.Model, Revision: row.Revision, PipelineTag: pipeline, SafetensorsParametersByDtype: map[string]int64{row.CheckpointDType: 1}, Config: &common.HFModelConfig{Architectures: []string{row.Architecture}, ModelType: row.ModelType, TextModelType: row.TextModelType, MaxModelLen: 262144}}
+	inference := plan.ImageInference{RuntimeArgs: workloadRuntimeArgs(row.MaxModelLen, row.MaxNumSeqs)}
+	return plan.Image{Component: plan.Component{OnDeploy: common.ActionCreate}, InstanceType: row.InstanceType, Inference: inference, Resolved: &plan.ImageResolution{Architecture: "x86_64", Accelerator: "nvidia", Fingerprint: "pinned", GPU: &plan.ImageGPU{Count: 1, InstanceType: row.InstanceType}, Inference: inference, TextOnly: row.TextOnly, ReasoningParser: row.ReasoningParser, Runtime: plan.ImageRuntimeSnapshot{Type: plan.RuntimeTypeVLLM, Tag: campaign.RuntimeVersion, Digest: campaign.RuntimeDigest}, Model: plan.ImageModelSnapshot{Source: common.ModelSource{Type: common.ModelSourceTypeHuggingFace, HuggingFace: hf}}}}
+}
+
 func checkWorkloadCampaignImages(t *testing.T, name string) {
 	campaign, _, _, err := loadWorkloadCampaign(name)
 	if err != nil {
@@ -211,18 +226,7 @@ func checkWorkloadCampaignImages(t *testing.T, name string) {
 				MaxGVTvCPUs: max(1, row.MaxGVTvCPUs), MaxGPUInstances: row.MaxGPUInstances,
 				SpendCeilingUSD: 50, Deadline: 4 * time.Hour, CleanupTimeout: time.Hour,
 			}
-			newImage := func() plan.Image {
-				pipeline := ""
-				if row.TextOnly {
-					pipeline = "image-text-to-text"
-				}
-				if row.ReasoningParser == "gemma4" {
-					pipeline = "any-to-any"
-				}
-				hf := &common.ModelSourceHuggingFace{RepoID: row.Model, Revision: row.Revision, PipelineTag: pipeline, SafetensorsParametersByDtype: map[string]int64{row.CheckpointDType: 1}, Config: &common.HFModelConfig{Architectures: []string{row.Architecture}, ModelType: row.ModelType, TextModelType: row.TextModelType, MaxModelLen: 262144}}
-				inference := plan.ImageInference{RuntimeArgs: workloadRuntimeArgs(row.MaxModelLen, row.MaxNumSeqs)}
-				return plan.Image{Component: plan.Component{OnDeploy: common.ActionCreate}, InstanceType: row.InstanceType, Inference: inference, Resolved: &plan.ImageResolution{Architecture: "x86_64", Accelerator: "nvidia", Fingerprint: "pinned", GPU: &plan.ImageGPU{Count: 1, InstanceType: row.InstanceType}, Inference: inference, TextOnly: row.TextOnly, ReasoningParser: row.ReasoningParser, Runtime: plan.ImageRuntimeSnapshot{Type: plan.RuntimeTypeVLLM, Tag: campaign.RuntimeVersion, Digest: campaign.RuntimeDigest}, Model: plan.ImageModelSnapshot{Source: common.ModelSource{Type: common.ModelSourceTypeHuggingFace, HuggingFace: hf}}}}
-			}
+			newImage := func() plan.Image { return qualificationImageFixture(spec) }
 			if err := validateWorkloadImage(spec, newImage()); err != nil {
 				t.Fatal(err)
 			}
@@ -360,14 +364,14 @@ func TestWorkloadZoneOfferingsChecksSelectedZones(t *testing.T) {
 	for _, tc := range []struct {
 		offerings string
 		fail      bool
-	}{{`["us-west-2a","us-west-2b"]`, false}, {`["us-west-2a"]`, true}, {`null`, true}} {
+	}{{`["us-west-2a","us-west-2b","us-west-2c"]`, false}, {`["us-west-2a"]`, true}, {`null`, true}} {
 		runner := livePreflightProcessFunc(func(_ context.Context, _ string, args ...string) ([]byte, error) {
 			if len(args) > 1 && args[1] == "describe-availability-zones" {
 				return []byte(`["us-west-2a","us-west-2b","us-west-2c"]`), nil
 			}
 			return []byte(tc.offerings), nil
 		})
-		if err := checkWorkloadZoneOfferings(context.Background(), runner, "qualification-test", "us-west-2", "g4dn.xlarge", 2); (err != nil) != tc.fail {
+		if err := checkQualificationZones(context.Background(), runner, "qualification-test", "us-west-2", 3, nil, []string{"g4dn.xlarge"}); (err != nil) != tc.fail {
 			t.Fatalf("offerings=%s err=%v", tc.offerings, err)
 		}
 	}

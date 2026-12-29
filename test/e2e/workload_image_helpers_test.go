@@ -63,6 +63,9 @@ func runWorkloadImageBatch(ctx context.Context, h *TestHelper, repo *repository.
 				if current, err := repo.ReadState(); err == nil {
 					for _, image := range images {
 						if workloadImageCapacityBlocked(current, image.ModelID) {
+							if shared != nil && ctx.Err() == nil && capacityLaunchFailure(first) {
+								return nil, errWorkerCapacity
+							}
 							return nil, fmt.Errorf("image worker blocked by insufficient EC2 capacity")
 						}
 					}

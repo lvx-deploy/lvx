@@ -84,7 +84,9 @@ func (c *sharedWorkloadProject) build(ctx context.Context, rows []workloadMatrix
 		var batch []workloadMatrixSpec
 		var err error
 		watching := c.active != nil && len(c.active.Build) > 0
-		if watching {
+		if c.capacity != nil {
+			batch = rows[:len(c.capacity.images)]
+		} else if watching {
 			batch = rows[:len(c.active.Build)]
 		} else {
 			types := map[string]int{}
@@ -113,9 +115,17 @@ func (c *sharedWorkloadProject) build(ctx context.Context, rows []workloadMatrix
 		if watching {
 			since = c.active.Started
 		}
-		// Two first-time consumers must never race to populate the same S3 prefix.
-		// Distinct pins are staged concurrently by their respective GPU workers.
-		if !watching && needsSharedStage(batch, c.models) {
+		if !watching && c.capacity == nil {
+			p, s, e := c.read()
+			if e != nil || s.Network.AWS == nil {
+				return fmt.Errorf("cannot verify shared network zones")
+			}
+			if e := checkQualificationZones(ctx, c.runner, c.scope.Profile, c.scope.Region, p.Network.Foundation.ZoneCount, s.Network.AWS, qualificationTypes(batch, c.concurrency)); e != nil {
+				return e
+			}
+		}
+		// Stage shared weights once so two workers cannot race on the same S3 prefix.
+		if !watching && c.capacity == nil && needsSharedStage(batch, c.models) {
 			err = measure(phaseStage, ids, func() error { return c.stage(ctx, batch[0]) })
 			if err == nil {
 				err = measure("verify staged model", ids, func() error { return c.verifyBaseline(ctx) })
@@ -129,7 +139,35 @@ func (c *sharedWorkloadProject) build(ctx context.Context, rows []workloadMatrix
 			}
 		}
 		if err == nil {
-			err = measure(phaseImages, ids, func() error { return c.buildBatch(ctx, batch) })
+			err = retryCapacity(func() error {
+				// Keep the last verified point on disk until the retry can actually start.
+				if c.capacity != nil {
+					if _, err := c.capacityCheckpoint(ctx); err != nil {
+						return err
+					}
+					if err := waitForCapacity(ctx, c.budget, 0); err != nil {
+						return err
+					}
+				}
+				return measure(phaseImages, ids, func() error { return c.buildBatch(ctx, batch) })
+			}, func(attempt int) error {
+				capture, cancel := context.WithTimeout(ctx, time.Minute)
+				defer cancel()
+				if err := captureWorkloadEvidence(capture, c.runner, c.scope, c.project.Dir, dir, attempt+2, "worker capacity", "", since, nil, errWorkerCapacity); err != nil {
+					return fmt.Errorf("capture capacity failure: %w", err)
+				}
+				cp, err := c.capacityCheckpoint(ctx)
+				if err != nil {
+					return err
+				}
+				if err := c.publish(cp); err != nil {
+					return err
+				}
+				return recoveryEvent(c.dir, saveCapacity, "RECORDED")
+			}, func(delay time.Duration) error {
+				c.h.t.Logf("No worker launched for %v. Retrying the same batch in %s after idle verification.", ids, delay)
+				return waitForCapacity(ctx, c.budget, delay)
+			})
 		}
 		if err == nil {
 			err = measure(phaseVerify, ids, func() error { return c.verifyBatch(ctx, batch) })
@@ -212,7 +250,10 @@ func (c *sharedWorkloadProject) buildBatch(ctx context.Context, batch []workload
 	cfg.MaxGPUInstances, cfg.MaxGVTvCPUs = len(batch), c.ceiling
 	cfg.BuildTypes = map[string]string{}
 	images := make([]plan.Image, 0, len(batch))
-	if c.active != nil {
+	if c.capacity != nil {
+		images = c.capacity.images
+		c.capacity = nil
+	} else if c.active != nil {
 		p, s, err := c.read()
 		if err != nil || verifyWatchSession(p, s, c.active) != nil {
 			return fmt.Errorf("refuse to apply a new build during recovery")
@@ -229,13 +270,6 @@ func (c *sharedWorkloadProject) buildBatch(ctx context.Context, batch []workload
 		}
 	} else {
 		for i, spec := range batch {
-			p, _, err := c.read()
-			if err != nil {
-				return err
-			}
-			if err := checkWorkloadZoneOfferings(ctx, c.runner, c.scope.Profile, c.scope.Region, spec.Row.InstanceType, p.Network.Foundation.ZoneCount); err != nil {
-				return err
-			}
 			if c.h.RunLiveContext(ctx, campaignImageArgs(spec)...).ExitCode != 0 {
 				return fmt.Errorf("plan pinned image for %s", spec.Row.ID)
 			}
@@ -260,8 +294,6 @@ func (c *sharedWorkloadProject) buildBatch(ctx context.Context, batch []workload
 				return fmt.Errorf("matching weights were not reused")
 			}
 			c.models[pin] = image.ModelID
-			c.cacheRepository = pullthrough.ECRRepositoryFromUpstream(c.project.ProjectID, image.Resolved.Runtime.UpstreamImageRef)
-			c.runtimeDigest = spec.RuntimeDigest
 			cfg.BuildTypes[image.ID] = spec.Row.InstanceType
 			images = append(images, image)
 		}
@@ -271,8 +303,13 @@ func (c *sharedWorkloadProject) buildBatch(ctx context.Context, batch []workload
 	}
 	identities, err := runWorkloadImageBatch(ctx, c.h, c.repo, images, true, c, batch[0].Row.ID)
 	if err != nil {
+		if err == errWorkerCapacity {
+			c.capacity = &capacityBatch{images: images}
+		}
 		return err
 	}
+	c.cacheRepository = pullthrough.ECRRepositoryFromUpstream(c.project.ProjectID, images[0].Resolved.Runtime.UpstreamImageRef)
+	c.runtimeDigest = batch[0].RuntimeDigest
 	c.active = nil
 	for i, id := range identities {
 		c.ready[id.ImageID] = campaignImage{batch[i].Row.ID, images[i], id}

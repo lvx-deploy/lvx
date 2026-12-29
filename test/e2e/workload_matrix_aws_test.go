@@ -132,7 +132,7 @@ func runWorkloadScenario(t *testing.T, recovery bool) {
 		preflight.MaxGPUInstances = 1
 	}
 	preflightCtx, cancel := context.WithTimeout(context.Background(), 3*time.Minute)
-	if err := checkWorkloadZoneOfferings(preflightCtx, runner, project.Profile, project.Region, spec.Row.InstanceType, planned.Network.Foundation.ZoneCount); err != nil {
+	if err := checkQualificationZones(preflightCtx, runner, project.Profile, project.Region, planned.Network.Foundation.ZoneCount, deployed.Network.AWS, qualificationTypes([]workloadMatrixSpec{spec}, 1)); err != nil {
 		cancel()
 		t.Fatal(err)
 	}
@@ -913,36 +913,74 @@ func requireAppliedGVTQuota(ctx context.Context, runner liveProcessRunner, scope
 	return nil
 }
 
-// The foundation chooses the first available zones returned by EC2. Recheck
-// their offerings immediately before deploy; EC2 ordering and capacity can
-// still change, so the deploy's own offering/capacity checks remain required.
-func checkWorkloadZoneOfferings(ctx context.Context, runner liveProcessRunner, profile, region, instanceType string, count int) error {
-	if runner == nil || !liveAWSProfilePattern.MatchString(profile) || awsregion.Validate(region) != nil || instanceType == "" || count < 1 || count > 6 {
-		return fmt.Errorf("zone offering check requires a bounded project scope")
+// Match the foundation's EC2 order before deploy. Once provisioned, only
+// the actual public subnets determine where the image workers can launch.
+func checkQualificationZones(ctx context.Context, runner liveProcessRunner, profile, region string, count int, network *state.NetworkAWS, types []string) error {
+	if runner == nil || !liveAWSProfilePattern.MatchString(profile) || awsregion.Validate(region) != nil || len(types) == 0 || count < 3 || count > 4 {
+		return fmt.Errorf("qualification requires four zones, or three in a three-zone region")
 	}
 	base := []string{"--region", region, "--profile", profile, "--output", "json", "--no-cli-pager"}
-	args := append([]string{"ec2", "describe-availability-zones", "--filters", "Name=region-name,Values=" + region, "Name=state,Values=available", "--query", "AvailabilityZones[].ZoneName"}, base...)
-	data, err := runner.Run(ctx, "aws", args...)
 	var zones []string
-	if err != nil || json.Unmarshal(data, &zones) != nil || len(zones) < count {
-		return fmt.Errorf("available project zones could not be established")
-	}
-	args = append([]string{"ec2", "describe-instance-type-offerings", "--location-type", "availability-zone", "--filters", "Name=instance-type,Values=" + instanceType, "--query", "InstanceTypeOfferings[].Location"}, base...)
-	data, err = runner.Run(ctx, "aws", args...)
-	var offerings []string
-	if err != nil || json.Unmarshal(data, &offerings) != nil || offerings == nil {
-		return fmt.Errorf("instance offerings by zone could not be established")
-	}
-	available := make(map[string]bool, len(offerings))
-	for _, zone := range offerings {
-		available[zone] = true
-	}
-	for _, zone := range zones[:count] {
-		if !available[zone] {
-			return fmt.Errorf("a planned foundation zone does not offer the approved instance type")
+	if network == nil {
+		args := append([]string{"ec2", "describe-availability-zones", "--filters", "Name=region-name,Values=" + region, "Name=state,Values=available", "--query", "AvailabilityZones[].ZoneName"}, base...)
+		data, err := runner.Run(ctx, "aws", args...)
+		if err != nil || json.Unmarshal(data, &zones) != nil || min(len(zones), 4) != count {
+			return fmt.Errorf("qualification zone count must match the first four available zones, or all three when only three are available")
+		}
+		zones = zones[:count]
+	} else {
+		for _, subnet := range network.Foundation.Subnets {
+			if subnet.Public && subnet.ID != "" {
+				zones = append(zones, subnet.AvailabilityZone)
+			}
 		}
 	}
+	seen := map[string]bool{}
+	for _, zone := range zones {
+		if len(zone) != len(region)+1 || !strings.HasPrefix(zone, region) || zone[len(region)] < 'a' || zone[len(region)] > 'z' || seen[zone] {
+			return fmt.Errorf("expected distinct regional availability zones")
+		}
+		seen[zone] = true
+	}
+	if len(seen) != count {
+		return fmt.Errorf("public subnet coverage differs from approved zone count")
+	}
+	checked := map[string]bool{}
+	for _, typ := range types {
+		if checked[typ] {
+			continue
+		}
+		if typ == "" {
+			return fmt.Errorf("missing qualification instance type")
+		}
+		args := append([]string{"ec2", "describe-instance-type-offerings", "--location-type", "availability-zone", "--filters", "Name=instance-type,Values=" + typ, "--query", "InstanceTypeOfferings[].Location"}, base...)
+		data, err := runner.Run(ctx, "aws", args...)
+		var offerings []string
+		if err != nil || json.Unmarshal(data, &offerings) != nil {
+			return fmt.Errorf("cannot check zone offerings for %s", typ)
+		}
+		for _, zone := range zones {
+			if !slices.Contains(offerings, zone) {
+				return fmt.Errorf("%s is not offered in selected zone %s", typ, zone)
+			}
+		}
+		checked[typ] = true
+	}
 	return nil
+}
+
+func qualificationTypes(specs []workloadMatrixSpec, concurrency int) []string {
+	var types []string
+	for i, s := range specs {
+		types = append(types, s.Row.InstanceType)
+		if s.Row.Purpose == "representative-workload" {
+			types = append(types, "c6i.large")
+		}
+		if s.Row.ID == "regression" || (concurrency == 2 && i > 0 && campaignPin(s) == campaignPin(specs[i-1])) {
+			types = append(types, defaults.EC2TempWorkerInstanceTypeModelStaging)
+		}
+	}
+	return types
 }
 
 func buildWorkloadCandidate(root, dir string) (string, string, string, error) {

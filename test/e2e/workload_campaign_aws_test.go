@@ -54,6 +54,10 @@ func TestWorkloadCampaignAWS(t *testing.T) {
 	if err := campaignControls(action, retain); err != nil {
 		t.Fatal(err)
 	}
+	capacitySetting := os.Getenv(envPauseCapacity)
+	if capacitySetting != "" && (capacitySetting != "1" || action == "cleanup") {
+		t.Fatal("capacity pause requires separate idle retention approval, unset for cleanup")
+	}
 	holdSetting := os.Getenv(envHoldActive)
 	if holdSetting != "" && (holdSetting != "1" || !pauseOnSSO(retain) || action == "cleanup") {
 		t.Fatal("active retention requires separate approval and SSO retention")
@@ -164,12 +168,20 @@ func TestWorkloadCampaignAWS(t *testing.T) {
 			if err := c.restoreActive(handoff, p, s, specs, prior.Pause, action == "cleanup"); err != nil {
 				t.Fatalf("Active continuation refused. Check project exposure and ongoing charges. %v", err)
 			}
+		} else if prior.Pause.Reason == saveCapacity {
+			if err := c.restoreCapacity(p, s, prior.Pause); err != nil {
+				t.Fatal(err)
+			}
 		} else if err := c.restoreImages(p, s, specs, *prior.Pause); err != nil {
 			t.Fatal(err)
 		}
 		if prior.Pause.Change == nil && prior.Pause.Active == nil && (action == "resume" || action == "recover") {
 			started := time.Now()
-			if err := c.verifyResume(handoff, prior.Pause); err != nil {
+			verify := c.verifyResume
+			if prior.Pause.Reason == saveCapacity {
+				verify = c.verifyCapacity
+			}
+			if err := verify(handoff, prior.Pause); err != nil {
 				t.Fatalf("Continuation refused. Project remains billable. Verify inventory and recovery status. %v", err)
 			}
 			if action == "recover" {
@@ -185,7 +197,12 @@ func TestWorkloadCampaignAWS(t *testing.T) {
 		}
 		previous = &prior
 	}
-	if action == "" || (action == "cleanup" && previous.Pause.Active == nil && previous.Pause.Change == nil) {
+	if action == "cleanup" && previous.Pause.Reason == saveCapacity {
+		if err := c.capacityPreflight(handoff); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if action == "" || (action == "cleanup" && previous.Pause.Active == nil && previous.Pause.Change == nil && previous.Pause.Reason != saveCapacity) {
 		if err := c.preflight(handoff, c.base); err != nil {
 			t.Fatal(err)
 		}
@@ -205,7 +222,7 @@ func TestWorkloadCampaignAWS(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Logf("campaign source=%s CLI sha256=%s sidecar sha256=%s manifest=%s", strings.TrimSpace(string(commit)), cliHash, sidecar, specs[0].ManifestSHA256)
-	actions := campaignActions{owner: &c,
+	actions := campaignActions{owner: &c, pauseCapacity: capacitySetting == "1",
 		snapshot: func(reason string) (*campaignPause, error) {
 			cp, err := c.localSavepoint(dir, reason)
 			if err != nil {
@@ -230,6 +247,9 @@ func TestWorkloadCampaignAWS(t *testing.T) {
 	}
 	// Manual retention has its own explicit approval, independent of automatic policies.
 	actions.checkpoint = func(ctx context.Context, reason string) (*campaignPause, error) {
+		if reason == saveCapacity {
+			return c.capacityCheckpoint(ctx)
+		}
 		return c.checkpoint(ctx, dir, reason)
 	}
 	work := t.Context()
@@ -244,6 +264,7 @@ func TestWorkloadCampaignAWS(t *testing.T) {
 }
 
 type sharedWorkloadProject struct {
+	capacity      *capacityBatch
 	change        *campaignPause
 	specs         []workloadMatrixSpec
 	cleanupOnly   bool
@@ -301,7 +322,14 @@ func (c *sharedWorkloadProject) preflight(ctx context.Context, cfg liveScenarioP
 	}
 	run := liveCandidatePreflightRunner(c.h)
 	var expired bool
-	_, err = runLiveScenarioPreflight(ctx, cfg, liveScenarioPreflightDeps{Process: c.runner, RunCandidate: func(ctx context.Context) *CmdResult {
+	var retryBaseline func(plan.Project, state.Project) (state.Project, error)
+	if c.capacity != nil && cfg.BuildTypes != nil {
+		retryBaseline = func(p plan.Project, s state.Project) (state.Project, error) {
+			_, baseline, err := capacityBaseline(p, s, c.capacity.images)
+			return baseline, err
+		}
+	}
+	_, err = runLiveScenarioPreflight(ctx, cfg, liveScenarioPreflightDeps{Process: c.runner, CapacityRetryBaseline: retryBaseline, RunCandidate: func(ctx context.Context) *CmdResult {
 		r := run(ctx)
 		expired = campaignSSOFailure(r)
 		return r
@@ -318,6 +346,15 @@ func (c *sharedWorkloadProject) setup(ctx context.Context) error {
 	}
 	p, s, err := c.read()
 	if err != nil {
+		return err
+	}
+	// A recovered setup can still be creating subnets. Check the planned
+	// zones until the network settles, then verify actual subnets before work.
+	var network *state.NetworkAWS
+	if s.Network.Status == state.NetworkStatusReady {
+		network = s.Network.AWS
+	}
+	if err := checkQualificationZones(ctx, c.runner, c.scope.Profile, c.scope.Region, p.Network.Foundation.ZoneCount, network, qualificationTypes(c.specs, c.concurrency)); err != nil {
 		return err
 	}
 	if !p.Network.Edge.Enabled {

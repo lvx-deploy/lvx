@@ -94,6 +94,13 @@ numbering do not promote a runtime automatically.
 
 ### Qualification modes
 
+**Placement and capacity.** [Plan four available zones](runbook.md#choose-qualification-zones) for
+fresh workload tests, or three where only three are available. Check offerings for all required
+instance types. A shared campaign may [retry an image batch](runbook.md#retry-image-worker-capacity)
+within budget only after confirming that EC2 rejected the launch across all zones and no worker
+started. Preserve the failure evidence. Partial launches and uncertain outcomes block the batch.
+Only separate idle retention approval permits a pause after retries are exhausted.
+
 **Lifecycle regression.** Run `regression` in a fresh project once per frozen candidate. It owns
 cold provisioning, deployment recovery, rate limits, key rotation, scale to zero, restoration,
 replacement checks and deliberate CPU staging failure and retry. Record the exact candidate for that

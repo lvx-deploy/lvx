@@ -175,6 +175,7 @@ func (r campaignResult) save(dir string) error {
 // A shared failure or an uncertain reset stops the batch. An isolated
 // assertion failure stays failed even if later workloads succeed.
 type campaignActions struct {
+	pauseCapacity     bool
 	owner             *sharedWorkloadProject
 	previous          *campaignResult
 	snapshot          func(string) (*campaignPause, error)
@@ -195,6 +196,9 @@ func executeCampaign(ctx context.Context, commit string, specs []workloadMatrixS
 		return fmt.Errorf("incomplete campaign")
 	}
 	result := campaignResult{Commit: commit, ManifestSHA256: specs[0].ManifestSHA256, Setup: "NOT RUN", Builds: "NOT RUN", Teardown: "NOT RUN"}
+	if a.owner != nil {
+		result.BuildConcurrency = a.owner.concurrency
+	}
 	for _, s := range specs {
 		result.Rows = append(result.Rows, workloadResult{ID: s.Row.ID, Name: s.Row.ID, Status: "NOT RUN"})
 	}
@@ -228,7 +232,7 @@ func executeCampaign(ctx context.Context, commit string, specs []workloadMatrixS
 		if !a.cleanupOnly && result.Pause.Reason == pauseResetSSO {
 			result.Rows[served-1].Status = "PASS"
 		}
-		if result.Pause.Change != nil || (result.Pause.Active != nil && !a.cleanupOnly) {
+		if result.Pause.Change != nil || ((result.Pause.Active != nil || result.Pause.Reason == saveCapacity) && !a.cleanupOnly) {
 			result.Savepoint = result.Pause
 		}
 		result.Pause = nil
@@ -411,7 +415,7 @@ func executeCampaign(ctx context.Context, commit string, specs []workloadMatrixS
 		} else if stop && a.snapshot != nil {
 			return pause(saveNetwork, nil)
 		}
-	} else if a.snapshot != nil && prior.Active == nil && prior.Change == nil {
+	} else if a.snapshot != nil && prior.Active == nil && prior.Change == nil && prior.Reason != saveCapacity {
 		reason := prior.Reason
 		switch {
 		case served > 0:
@@ -442,7 +446,7 @@ func executeCampaign(ctx context.Context, commit string, specs []workloadMatrixS
 		phase.Status = "PASS"
 		if e != nil {
 			phase.Status = "FAIL"
-			if errors.Is(e, errActiveExpired) {
+			if errors.Is(e, errActiveExpired) || e == errWorkerCapacity || e == errCapacityPause {
 				phase.Status = "BLOCKED"
 			}
 		}
@@ -500,6 +504,16 @@ func executeCampaign(ctx context.Context, commit string, specs []workloadMatrixS
 	}
 	if built < len(specs) {
 		if e := a.build(work, specs[built:], measure); e != nil {
+			if e == errCapacityExhausted || e == errCapacityPause {
+				stop, controlErr := budget.pauseRequested(false)
+				if controlErr != nil {
+					return controlErr
+				}
+				if a.pauseCapacity || stop {
+					result.Builds = "PAUSED"
+					return pause(saveCapacity, e)
+				}
+			}
 			if e == errBatchDrained {
 				if stop, controlErr := budget.pauseRequested(false); stop && controlErr == nil {
 					result.Builds = "PAUSED"

@@ -110,6 +110,7 @@ func lockCampaignProject(dir string) (*os.File, error) {
 // Keep the resume token inside the atomically replaced campaign result.
 // No local profiles, credentials, environment dumps or serialized projects.
 type campaignPause struct {
+	Pending         int             `json:",omitempty"`
 	Change          *campaignChange `json:",omitempty"`
 	Active          *campaignActive `json:",omitempty"`
 	Reason          string
@@ -156,7 +157,7 @@ func (c *sharedWorkloadProject) readPause(dir string, specs []workloadMatrixSpec
 	}
 	if r.Savepoint != nil {
 		switch r.Savepoint.Reason {
-		case saveNetwork, saveStage, saveImages, saveVerified, saveReset, saveBuildWatch, saveServiceWatch, saveService, saveSetup, saveRemoval, saveCleanup:
+		case saveCapacity, saveNetwork, saveStage, saveImages, saveVerified, saveReset, saveBuildWatch, saveServiceWatch, saveService, saveSetup, saveRemoval, saveCleanup:
 		default:
 			return r, fmt.Errorf("unexpected recovery boundary")
 		}
@@ -214,11 +215,26 @@ func validatePauseHistory(r campaignResult, specs []workloadMatrixSpec) error {
 	if cp.Active != nil || cp.Reason == saveBuildWatch || cp.Reason == saveServiceWatch || cp.Reason == saveService {
 		return validateActiveHistory(r, specs)
 	}
-	if cp.Built == 0 && cp.Reason != saveNetwork && cp.Reason != saveStage && cp.Reason != saveReset && cp.Reason != pauseResetSSO {
+	if cp.Built == 0 && cp.Reason != saveCapacity && cp.Reason != saveNetwork && cp.Reason != saveStage && cp.Reason != saveReset && cp.Reason != pauseResetSSO {
 		return fmt.Errorf("missing retained image")
 	}
 	valid := false
 	switch cp.Reason {
+	case saveCapacity:
+		valid = cp.Served == 0 && cp.Built < len(specs) && (r.Builds == "IN PROGRESS" || r.Builds == "PAUSED") && len(r.Phases) > 0
+		if valid {
+			phases := r.Phases
+			for len(phases) > 1 && phases[len(phases)-1].Name == "retained project verification" && phases[len(phases)-1].Status == "PASS" {
+				phases = phases[:len(phases)-1]
+			}
+			last := phases[len(phases)-1]
+			valid = last.Name == phaseImages && last.Status == "BLOCKED" && len(last.Rows) > 0 && len(last.Rows) == cp.Pending && len(last.Rows) <= min(2, r.BuildConcurrency) && cp.Built+len(last.Rows) <= len(specs)
+			for i, id := range last.Rows {
+				if !valid || id != specs[cp.Built+i].Row.ID {
+					return fmt.Errorf("capacity batch changed")
+				}
+			}
+		}
 	case saveNetwork:
 		valid = cp.Built == 0 && cp.Served == 0
 	case saveStage:

@@ -140,19 +140,22 @@ maintainer decisions. Get authorization before posting, running AWS tests or pro
 
 Keep lifecycle regression isolated. For approved compatibility rows, follow the
 [shared campaign procedure](test/qualification/runbook.md#shared-compatibility-campaign). One runner
-owns the project, budget and final teardown. [Run to completion](test/qualification/runbook.md#confirm-the-work-window)
-by default with a finite budget and independent cleanup reserve. Only configure a work deadline
-when the maintainer specifies one. Never shorten it to match a forecast or credential expiry.
-Use [operator controls](test/qualification/runbook.md#control-an-active-run) for an authorized
-abort or pause. Distinguish a verified pause from a [savepoint awaiting verification](test/qualification/runbook.md#recover-a-completed-step).
-Only hold unverified resources with separate approval. Verify teardown or report continuing charges.
-Confirm build concurrency and
-CPU staging. Use one deploy per build batch. Test services sequentially
-after all image workers terminate. Stop if setup, staging or a build fails, or a row cannot
-restore the verified baseline. Keep unattempted rows marked `NOT RUN` and report cleanup separately.
-Never chain isolated AWS scenarios in a shared project. On failure or pause,
-[review the evidence](test/qualification/runbook.md#diagnose-a-qualification-failure) and recommend
-a next action with confidence, cost and applicable recovery options.
+owns the project, budget and final teardown.
+[Run to completion](test/qualification/runbook.md#confirm-the-work-window) by default with a finite
+budget and independent cleanup reserve. Only configure a work deadline when the maintainer specifies
+one. Never shorten it to match a forecast or credential expiry. Use
+[operator controls](test/qualification/runbook.md#control-an-active-run) for an authorized abort or
+pause. Distinguish a verified pause from a
+[savepoint awaiting verification](test/qualification/runbook.md#recover-a-completed-step). Only hold
+unverified resources with separate approval. Verify teardown or report continuing charges.
+[Plan four zones or all three](test/qualification/runbook.md#choose-qualification-zones) and confirm
+build concurrency and CPU staging. Use one deploy per batch except for
+[verified pre-launch capacity retries](test/qualification/runbook.md#retry-image-worker-capacity).
+Test services sequentially after all image workers terminate. Stop if setup, staging or a build
+fails, or a row cannot restore the verified baseline. Keep unattempted rows marked `NOT RUN` and
+report cleanup separately. Never chain isolated AWS scenarios in a shared project. On failure or
+pause, [review the evidence](test/qualification/runbook.md#diagnose-a-qualification-failure) and
+recommend a next action with confidence, cost and applicable recovery options.
 
 ## Documentation and qualification
 

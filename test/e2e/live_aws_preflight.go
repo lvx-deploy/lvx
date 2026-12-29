@@ -85,8 +85,10 @@ type livePreflightCheck struct {
 }
 
 type liveScenarioPreflightDeps struct {
-	Process      liveProcessRunner
-	RunCandidate func(context.Context) *CmdResult
+	// Only a revalidated, unlaunched campaign batch can retry existing CREATEs.
+	CapacityRetryBaseline func(plantypes.Project, state.Project) (state.Project, error)
+	Process               liveProcessRunner
+	RunCandidate          func(context.Context) *CmdResult
 }
 
 type liveGPUPlanSummary struct {
@@ -233,6 +235,13 @@ func runLiveScenarioPreflight(ctx context.Context, config liveScenarioPreflightC
 	instanceType := config.InstanceType
 	if instanceType == "" {
 		instanceType = livePreflightInstanceType
+	}
+	if deps.CapacityRetryBaseline != nil {
+		// Count the original pending CREATEs. Strict CLI preflight still reads the real files.
+		stateProject, err = deps.CapacityRetryBaseline(planProject, stateProject)
+		if err != nil {
+			return nil, err
+		}
 	}
 	gpuSummary, err := summarizeApprovedGPUPlan(planProject, stateProject, instanceType, config.BuildTypes)
 	if err != nil {

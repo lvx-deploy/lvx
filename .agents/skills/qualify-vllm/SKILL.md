@@ -61,8 +61,14 @@ exposing values. Use the tracked candidate manifest explicitly. Keep the lifecyc
 own project. Include the separate CPU staging fixture in its approval. For representative rows,
 follow the shared compatibility campaign section of test/qualification/runbook.md. Confirm the
 ordered row IDs, build concurrency, CPU staging, peak limits, spending ceiling and cleanup reserve.
-[Run to completion](../../../test/qualification/runbook.md#confirm-the-work-window) by default.
-Only supply both deadline variables when the maintainer sets a time limit. Run
+[Plan four zones or all three](../../../test/qualification/runbook.md#choose-qualification-zones)
+and verify offerings before bootstrap. Include the
+[capacity retry schedule](../../../test/qualification/runbook.md#retry-image-worker-capacity) in the
+budget. Ask separately about an idle pause after exhausted capacity retries. Only set
+`LVX_E2E_AWS_CAMPAIGN_PAUSE_ON_CAPACITY=1` with that approval. Let the runner verify each rejection.
+Never retry a partial launch manually or switch regions under the original approval.
+[Run to completion](../../../test/qualification/runbook.md#confirm-the-work-window) by default. Only
+supply both deadline variables when the maintainer sets a time limit. Run
 `python3 scripts/qualification_window.py check` before bootstrap or continuation. Report mode,
 budget, estimated spending cutoff, any explicit deadline, cleanup time and reserve. Correct
 mismatches before spending. Never shorten the run or skip work based on forecasts or cached
