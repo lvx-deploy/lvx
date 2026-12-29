@@ -8,8 +8,9 @@ passed. G6 reached the work deadline during measurement. The [G6 retry](#ohio-g6
 access before service testing. Cleanup passed after sign-in. The
 [next Ohio run](#ohio-g6-completion) passed G6, including measurement, two-instance overlap and
 cleanup. The [Qwen 4B and Ministral run](#ohio-qwen-4b-and-ministral) built both images, then a
-runner error blocked Qwen overlap before the Ministral service ran. Three of eight configurations
-have passed across the recorded revisions.
+runner error blocked Qwen overlap before the Ministral service ran.
+[Ohio capacity blocked the retry](#ohio-qwen-4b-and-ministral-capacity-retry) before either worker
+launched. Three of eight configurations have passed across the recorded revisions.
 
 The recommended default remains `vllm@v0.34.0`. Two stable releases have shipped since that default.
 [The 0.36.0 review](https://github.com/lvx-deploy/lvx/issues/8) includes changes from
@@ -375,6 +376,43 @@ live project resources remained. Direct SSO renewal returned `InvalidGrant` duri
 existing CLI role and fresh SDK checks through the credential process continued to work. The private
 evidence scan flagged no credentials or inference payloads.
 
+### Ohio Qwen 4B and Ministral capacity retry
+
+**December 28, 2026 · BLOCKED.** Candidate `e536b132f4f98bf2846253e8228f8a757e0e5b7e` included the
+overlap guard correction. The [previous campaign](#ohio-qwen-4b-and-ministral) records the unchanged
+model revisions, worker types and runtime pins. Build, vet, offline tests and AWS preflight passed.
+All three zones offered the requested types, and the account had 48 G/VT vCPUs available against a
+planned peak of 16.
+
+- CLI SHA-256 was `9920aef994eecbb9598ea91a50096c103c3d8e7daca39850ae3009fb199cff0a`.
+- Linux AMD64 `lvx-auth` SHA-256 was
+  `d37b7b3510e5aae9bf390f9f5c84f7c5b0ccbcab2ea5c76669fc1322ed880329`.
+- The approved plan used one project across three zones in `us-east-2`, two parallel builds with
+  staging on each worker, then sequential service tests with up to two GPUs, one `c6i.large` load
+  generator and temporary public HTTP endpoints with disposable keys and synthetic traffic. The $50
+  estimate included $10 and two hours for cleanup. The runner used $15 fixed and $3.50 per hour with
+  no separate work deadline. Actual charges are unknown.
+
+**Network PASS. Image batch FAIL.** Networking took 4m 36s. After 1m 40s the batch stopped because
+EC2 returned `InsufficientInstanceCapacity` for the Qwen `g6.xlarge` worker in all three zones.
+Neither worker launched. No model staging or image creation occurred. This attempt provides no
+evidence about capacity for the Ministral `g6.2xlarge` worker.
+
+**Service tests NOT RUN.** Neither service, endpoint nor load generator launched. The corrected
+overlap guard still needs live verification.
+
+**Post-delete audit FAIL.** Teardown took 2m 13s. The pre-delete audit passed and the cascade
+removed the project infrastructure. Both post-delete audit attempts reported a missing bootstrap.
+Scoped discovery found no cleanup candidates. All 37 independent inventory queries completed and
+confirmed no live project resources. The sole remaining tag referred to a deleted NAT gateway. No
+manual deletion was necessary. The private evidence scan found no credentials or inference payloads.
+
+Offline replay showed that the never-started Ministral model remained in `STAGING`, preventing the
+audit from using operator credentials after bootstrap removal. A local correction clears this
+unowned record only after successful project deletion. Replay then allowed the operator scan. Tests
+preserved explicit models, image references, journals and staging activity. This change came after
+the tested revision and still needs live verification.
+
 ## Remaining qualification
 
 [0.35.0](https://github.com/vllm-project/vllm/releases/tag/v0.35.0) changed the Python and CUDA
@@ -388,10 +426,10 @@ sequences for both 9B comparisons. The [0.34.0 automatic L4 fix](vllm-0.34.0.md#
 evidence for automatic use on 0.36.0.
 
 We recommend [all eight rows](../policy.md#runtime-promotions) because the shared Python and CUDA
-changes affect every family. Keep the T4, G5 and G6 passes on their recorded revisions. The only
-change under `internal/` since the T4 run adds G6 to the offline instance stub. The harness changes
-since the Ohio run affect scheduling, recovery and controls. The runtime, model pins, production
-deployment code and required checks are unchanged.
+changes affect every family. Keep the T4, G5 and G6 passes on their recorded revisions. Through
+`e536b13`, the only change under `internal/` since the T4 run added G6 to the offline instance stub.
+The runner changes cover scheduling, recovery, controls and overlap checks. The subsequent local
+cleanup fix affects project deletion. The runtime, model pins and required checks are unchanged.
 
 Five rows remain. Rerun `compact` and `mistral` with the corrected runner on a new reviewed
 revision. Verify the second instance, startup precision, inference, scale-down, rebalancing and
