@@ -160,3 +160,39 @@ func TestQualificationWorkspace(t *testing.T) {
 		t.Fatal("accepted changed manifest")
 	}
 }
+
+type frozenIdentity struct {
+	Schema                      int
+	Runner, Candidate, Manifest string
+	Binaries                    map[string]string
+}
+
+func checkFrozenRunner(t *testing.T, adapter, commit, manifest string) (frozenIdentity, error) {
+	dir := filepath.Dir(adapter)
+	var id frozenIdentity
+	data, err := os.ReadFile(filepath.Join(dir, "identity.json"))
+	if err != nil || json.Unmarshal(data, &id) != nil || id.Schema != 1 || id.Manifest != manifest || id.Candidate != commit {
+		return id, fmt.Errorf("invalid frozen identity")
+	}
+	runner := execLiveProcessRunner{}
+	rev, err := runner.Run(t.Context(), "git", "-C", adapter, "rev-parse", "HEAD")
+	if err != nil || strings.TrimSpace(string(rev)) != id.Runner || checkLiveSourceClean(t.Context(), runner, adapter) != nil {
+		return id, fmt.Errorf("changed runner checkout")
+	}
+	exe, err := os.Executable()
+	if err != nil || exe != filepath.Join(dir, "workload.test") {
+		return id, fmt.Errorf("unexpected runner executable")
+	}
+	for _, name := range []string{"workload.test", "lvx", "lvx-auth-linux-amd64"} {
+		path := filepath.Join(dir, name)
+		info, err := os.Lstat(path)
+		if err != nil || !info.Mode().IsRegular() {
+			return id, fmt.Errorf("missing frozen executable")
+		}
+		data, err := os.ReadFile(path)
+		if err != nil || fmt.Sprintf("%x", sha256.Sum256(data)) != id.Binaries[name] {
+			return id, fmt.Errorf("frozen executable changed")
+		}
+	}
+	return id, nil
+}

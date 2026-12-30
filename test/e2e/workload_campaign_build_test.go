@@ -15,6 +15,8 @@
 package e2e
 
 import (
+	qual "lvx-deploy/qualification/runner"
+
 	"context"
 	"errors"
 	"fmt"
@@ -47,28 +49,18 @@ func campaignPin(s workloadMatrixSpec) string { return s.Row.Model + ":" + s.Rev
 
 // Preserve the reviewed order. Re-read regional headroom between batches and
 // again in strict preflight after the CLI resolves the pending image plans.
+func workerRow(s workloadMatrixSpec) qual.Row {
+	return qual.Row{ID: s.Row.ID, Instance: s.Row.InstanceType, GPUs: s.MaxGPUInstances, VCPUs: s.MaxGVTvCPUs}
+}
+
 func nextCampaignBatch(rows []workloadMatrixSpec, capacity liveGVTUsage, concurrency, ceiling int) ([]workloadMatrixSpec, error) {
-	if concurrency < 1 || concurrency > 2 || len(rows) == 0 {
-		return nil, fmt.Errorf("invalid campaign build selection")
+	pending := make([]qual.Row, len(rows))
+	for i, s := range rows {
+		pending[i] = workerRow(s)
 	}
-	n := 0
-	demand := map[string]int{}
-	for _, s := range rows {
-		if n == concurrency {
-			break
-		}
-		typ := s.Row.InstanceType
-		if capacity.vcpus[typ] <= 0 || capacity.vcpus[typ]*s.MaxGPUInstances > s.MaxGVTvCPUs {
-			return nil, fmt.Errorf("unverified worker size for %s", s.Row.ID)
-		}
-		demand[typ]++
-		if err := capacity.check(demand, ceiling); err != nil {
-			if n == 0 {
-				return nil, err
-			}
-			break
-		}
-		n++
+	n, err := (qual.Usage{CPU: capacity.vcpus, Used: capacity.used, Limit: ceiling}).Admit(pending, concurrency, capacity.check)
+	if err != nil {
+		return nil, err
 	}
 	return rows[:n], nil
 }

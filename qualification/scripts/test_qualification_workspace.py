@@ -42,6 +42,29 @@ class WorkspaceTests(unittest.TestCase):
             prepare(self.source, "isolated", "0.36.0", ["regression"])
         self.assertEqual((run / "manifest.json").read_bytes(), original)
 
+    def test_independent_runner_and_candidate(self):
+        from .freeze import freeze, verify, BINARIES
+        previous = git(self.source, "rev-parse", "HEAD")
+        (self.source / "runner.py").write_text("# runner change")
+        git(self.source, "add", ".")
+        git(self.source, "-c", "user.email=test@example.org", "-c", "user.name=Test",
+            "commit", "--quiet", "--no-gpg-sign", "-m", "runner")
+        run = prepare(self.source, "campaign", "0.36.0", ["large"], previous)
+        def build(folder):
+            for name in BINARIES:
+                (folder / name).write_bytes(name.encode())
+        identity = freeze(run, self.source, build)
+        self.assertNotEqual(identity["runner"], identity["candidate"])
+        self.assertEqual(identity["candidate"], previous)
+        for name in (*BINARIES, "manifest.json", "workspace.json", "runner/runner.py"):
+            path = run / name
+            original = path.read_bytes()
+            path.write_bytes(original + b" ")
+            with self.assertRaises(ValueError):
+                verify(run)
+            path.write_bytes(original)
+        self.assertEqual(verify(run), identity)
+
     def test_workspace(self):
         for mode, rows, report in (("campaign", ["general-g5", "general-g6"], "campaign.json"),
                                    ("isolated", ["regression"], "results.json")):

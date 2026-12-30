@@ -49,6 +49,14 @@ func TestWorkloadCampaignAWS(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	adapter := root
+	frozen := os.Getenv("LVX_QUALIFICATION_FROZEN") == "1"
+	if frozen {
+		if filepath.Base(adapter) != "runner" || filepath.Dir(adapter) != filepath.Dir(dir) {
+			t.Fatal("unexpected runner location")
+		}
+		root = filepath.Join(filepath.Dir(adapter), "candidate")
+	}
 	action, retain := os.Getenv(envCampaignAction), os.Getenv(envCampaignRetain)
 	if err := campaignControls(action, retain); err != nil {
 		t.Fatal(err)
@@ -96,10 +104,18 @@ func TestWorkloadCampaignAWS(t *testing.T) {
 	if err := checkLiveSourceClean(t.Context(), runner, root); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := runner.Run(t.Context(), "git", "-C", root, "ls-files", "--error-unmatch", "--", filepath.Join("test", "e2e", specs[0].ManifestPath)); err != nil {
-		t.Fatal("campaign manifest must be tracked")
+	var cli, cliHash, sidecar string
+	var identity frozenIdentity
+	if frozen {
+		identity, err = checkFrozenRunner(t, adapter, strings.TrimSpace(string(commit)), specs[0].ManifestSHA256)
+		cli = filepath.Join(filepath.Dir(adapter), "lvx")
+		cliHash, sidecar = identity.Binaries["lvx"], identity.Binaries["lvx-auth-linux-amd64"]
+	} else {
+		if _, err := runner.Run(t.Context(), "git", "-C", root, "ls-files", "--error-unmatch", "--", filepath.Join("test", "e2e", specs[0].ManifestPath)); err != nil {
+			t.Fatal("campaign manifest must be tracked")
+		}
+		cli, cliHash, sidecar, err = buildWorkloadCandidate(root, t.TempDir())
 	}
-	cli, cliHash, sidecar, err := buildWorkloadCandidate(root, t.TempDir())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -157,6 +173,9 @@ func TestWorkloadCampaignAWS(t *testing.T) {
 	var previous *campaignResult
 	if action != "" {
 		prior, err := c.readPause(dir, specs, action)
+		if err == nil && (prior.RunnerCommit != identity.Runner || prior.RunnerHash != identity.Binaries["workload.test"]) {
+			t.Fatal("continuation runner changed")
+		}
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -239,6 +258,7 @@ func TestWorkloadCampaignAWS(t *testing.T) {
 		deferVerification: deferSetting == "1",
 		previous:          previous, cleanupOnly: action == "cleanup", retain: retain,
 		setup: c.setup, build: c.build, row: c.row, teardown: c.teardown, save: func(r campaignResult) error {
+			r.RunnerCommit, r.RunnerHash = identity.Runner, identity.Binaries["workload.test"]
 			r.BuildConcurrency, r.CLIHash, r.SidecarHash = c.concurrency, cliHash, sidecar
 			if err := r.save(dir); err != nil {
 				return err

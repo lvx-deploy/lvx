@@ -37,7 +37,7 @@ def frozen_manifest(source, commit, runtime):
     return copies[0]
 
 
-def prepare(source, mode, version, rows):
+def prepare(source, mode, version, rows, revision="HEAD", allocated=None):
     if not re.fullmatch(r"[0-9]+\.[0-9]+\.[0-9]+", version):
         raise ValueError("Use a numeric vLLM version such as 0.36.0")
     if not rows or len(set(rows)) != len(rows) or any(
@@ -47,7 +47,7 @@ def prepare(source, mode, version, rows):
         raise ValueError("Select exactly one isolated row")
     if git(source, "status", "--porcelain"):
         raise ValueError("Freeze a clean checkout before preparing a workspace")
-    commit = git(source, "rev-parse", "HEAD")
+    commit = git(source, "rev-parse", "--verify", "--end-of-options", revision + "^{commit}")
     runtime = f"vllm-{version}"
     manifest, data = frozen_manifest(source, commit, runtime)
     campaign = json.loads(data)
@@ -64,6 +64,8 @@ def prepare(source, mode, version, rows):
         private_directory(parent)
     stamp = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ")
     run = Path(tempfile.mkdtemp(prefix=f"{stamp}-{commit[:8]}-", dir=parent))
+    if allocated:
+        allocated(run)
     candidate = run / "candidate"
     git(source, "clone", "--local", "--no-hardlinks", "--no-checkout", "--quiet",
         str(source), str(candidate))
@@ -82,6 +84,7 @@ def prepare(source, mode, version, rows):
     record = dict(mode=mode, rows=rows, commit=commit, manifest=manifest.name,
                   manifest_sha256=hashlib.sha256(data).hexdigest(), project=str(project))
     (run / "workspace.json").write_text(json.dumps(record, indent=2) + "\n", encoding="utf-8")
+    (run / "workspace.json").chmod(0o600)
     return run
 
 

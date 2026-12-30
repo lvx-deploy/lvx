@@ -15,6 +15,8 @@
 package e2e
 
 import (
+	qual "lvx-deploy/qualification/runner"
+
 	"context"
 	"encoding/json"
 	"errors"
@@ -167,15 +169,16 @@ type campaignResult struct {
 	Pause           *campaignPause `json:",omitempty"`
 	PreviousAttempt string         `json:",omitempty"`
 
-	Pipeline               bool
-	Builds                 string
-	BuildConcurrency       int
-	CLIHash, SidecarHash   string
-	Phases                 []campaignPhase
-	SetupMS, TeardownMS    int64
-	Commit, ManifestSHA256 string
-	Setup, Teardown        string
-	Rows                   []workloadResult
+	Pipeline                 bool
+	Builds                   string
+	BuildConcurrency         int
+	RunnerCommit, RunnerHash string
+	CLIHash, SidecarHash     string
+	Phases                   []campaignPhase
+	SetupMS, TeardownMS      int64
+	Commit, ManifestSHA256   string
+	Setup, Teardown          string
+	Rows                     []workloadResult
 }
 
 func (r campaignResult) save(dir string) error {
@@ -610,14 +613,18 @@ func executeCampaign(ctx context.Context, commit string, specs []workloadMatrixS
 			return a.save(result)
 		}
 	}
-	for i := served; i < len(specs); i++ {
+	for op, scheduleErr := range qual.Steps(len(specs), served, a.pipeline, func() int { return built }) {
+		if scheduleErr != nil {
+			return errors.Join(err, scheduleErr)
+		}
+		i := op.Row
 		if a.owner != nil {
 			a.owner.served = i
 			a.owner.next = nil
 		}
 		// In automatic mode consume the ready queue before requesting
 		// another cold batch. A detached build can refill it during a row.
-		for built < len(specs) && (!a.pipeline || built == i) {
+		if op.Build {
 			if e := gate(); e != nil {
 				return errors.Join(err, e)
 			}
@@ -674,6 +681,7 @@ func executeCampaign(ctx context.Context, commit string, specs []workloadMatrixS
 					return pause("builds complete", nil)
 				}
 			}
+			continue
 		}
 		if built == len(specs) {
 			result.Builds = "PASS"

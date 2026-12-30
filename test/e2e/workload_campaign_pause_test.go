@@ -15,6 +15,8 @@
 package e2e
 
 import (
+	qual "lvx-deploy/qualification/runner"
+
 	"context"
 	"crypto/sha256"
 	"encoding/json"
@@ -155,14 +157,14 @@ func (c *sharedWorkloadProject) readPause(dir string, specs []workloadMatrixSpec
 	if err != nil || json.Unmarshal(data, &r) != nil || (r.Pause == nil) == (r.Savepoint == nil) {
 		return r, fmt.Errorf("campaign has no unique continuation point")
 	}
+	if err := qual.Continuation(action, r.Pause != nil, r.Savepoint != nil, r.Savepoint != nil && r.Savepoint.Reason == saveCleanup); err != nil {
+		return r, err
+	}
 	if r.Savepoint != nil {
 		switch r.Savepoint.Reason {
 		case saveCapacity, saveNetwork, saveStage, saveImages, saveVerified, saveReset, saveBuildWatch, saveServiceWatch, saveService, saveSetup, saveRemoval, saveCleanup:
 		default:
 			return r, fmt.Errorf("unexpected recovery boundary")
-		}
-		if action != "recover" && action != "cleanup" {
-			return r, fmt.Errorf("unverified savepoint requires recover or cleanup")
 		}
 		// Normalize only the in-memory copy. Never promote a savepoint on disk.
 		r.Pause, r.Savepoint = r.Savepoint, nil

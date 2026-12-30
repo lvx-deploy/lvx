@@ -594,7 +594,11 @@ func (run workloadRun) executeRow(workCtx context.Context, spec workloadMatrixSp
 						return err
 					}
 				}
-				data, measureErr := generator.measure(ctx, instance, filepath.Join(root, "qualification", "scripts", "qualification_workload_measure.py"), serviceIdentity.EndpointURL, model, serviceIdentity.KeySecretARN, hfSecretARN, spec, journal)
+				toolsRoot := root
+				if shared != nil && os.Getenv("LVX_QUALIFICATION_FROZEN") == "1" {
+					toolsRoot = filepath.Join(filepath.Dir(root), "runner")
+				}
+				data, measureErr := generator.measure(ctx, instance, filepath.Join(toolsRoot, "qualification", "scripts", "qualification_workload_measure.py"), serviceIdentity.EndpointURL, model, serviceIdentity.KeySecretARN, hfSecretARN, spec, journal)
 				if len(data) > 0 {
 					if err := os.WriteFile(filepath.Join(evidenceDir, "measurement.json"), data, 0600); err != nil {
 						measureErr = errors.Join(measureErr, fmt.Errorf("save sanitized measurement"))

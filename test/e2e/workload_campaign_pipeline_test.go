@@ -15,6 +15,8 @@
 package e2e
 
 import (
+	qual "lvx-deploy/qualification/runner"
+
 	"context"
 	"errors"
 	"fmt"
@@ -119,12 +121,7 @@ func splitPrefetch(p plan.Project, s state.Project, w *campaignActive, spec work
 }
 
 func pipelineCapacity(usage liveGVTUsage, current, next workloadMatrixSpec, ceiling int) (bool, error) {
-	service, worker := usage.vcpus[current.Row.InstanceType], usage.vcpus[next.Row.InstanceType]
-	if service <= 0 || worker <= 0 || usage.used < service || service*current.MaxGPUInstances > current.MaxGVTvCPUs ||
-		worker*next.MaxGPUInstances > next.MaxGVTvCPUs || current.MaxGPUInstances != 2 || next.MaxGPUInstances != 2 {
-		return false, fmt.Errorf("cannot establish pipeline GPU occupancy")
-	}
-	return usage.used+worker <= ceiling, nil
+	return (qual.Usage{CPU: usage.vcpus, Used: usage.used, Limit: ceiling}).Overlap(workerRow(current), workerRow(next))
 }
 
 func (c *sharedWorkloadProject) startPrefetch(parent context.Context, current workloadMatrixSpec) error {

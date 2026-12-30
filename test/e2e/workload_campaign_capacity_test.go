@@ -15,6 +15,8 @@
 package e2e
 
 import (
+	qual "lvx-deploy/qualification/runner"
+
 	"context"
 	"errors"
 	"fmt"
@@ -37,10 +39,9 @@ const (
 )
 
 var (
-	errWorkerCapacity    = errors.New("image worker blocked by insufficient EC2 capacity")
-	errCapacityExhausted = errors.New("EC2 capacity retries exhausted before image launch")
+	errWorkerCapacity    = qual.Rejected
+	errCapacityExhausted = qual.Exhausted
 	errCapacityPause     = errors.New("pause requested while awaiting EC2 capacity")
-	capacityDelays       = []time.Duration{2 * time.Minute, 5 * time.Minute, 10 * time.Minute, 15 * time.Minute}
 )
 
 type capacityBatch struct {
@@ -307,20 +308,7 @@ func waitForCapacity(ctx context.Context, b workloadBudget, delay time.Duration)
 // Only the launch failure itself is retryable. A wrapped error can include
 // a recording or cleanup failure and must stop the campaign.
 func retryCapacity(launch func() error, checkpoint func(int) error, wait func(time.Duration) error) error {
-	for attempt := 0; ; attempt++ {
-		if err := launch(); err != errWorkerCapacity {
-			return err
-		}
-		if err := checkpoint(attempt); err != nil {
-			return err
-		}
-		if attempt == len(capacityDelays) {
-			return errCapacityExhausted
-		}
-		if err := wait(capacityDelays[attempt]); err != nil {
-			return err
-		}
-	}
+	return qual.Retry(0, launch, func(i int, _ time.Duration) error { return checkpoint(i) }, wait)
 }
 
 func (c *sharedWorkloadProject) capacityPreflight(ctx context.Context) error {
