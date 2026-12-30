@@ -156,8 +156,19 @@ func TestCapacityBaseline(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, mode := range []string{"safe", "worker", "ambiguous", "unrelated", "changed", "artifact", "activity", "partial", "task", "wrong count"} {
+	for _, mode := range []string{"safe", "worker", "ambiguous", "unrelated", "changed", "artifact", "activity", "partial", "task", "wrong count", "Virginia partial launch"} {
 		t.Run(mode, func(t *testing.T) {
+			specs := specs
+			if mode == "Virginia partial launch" {
+				env[envCampaignRows] = "gemma,large,llama"
+				env[EnvE2EAWSRequireHuggingFace] = "1"
+				env[EnvE2EAWSMaxGVTvCPUs] = "32"
+				var err error
+				specs, _, err = loadSharedRows(func(k string) string { return env[k] })
+				if err != nil {
+					t.Fatal(err)
+				}
+			}
 			var p plan.Project
 			p.Network.Foundation.ZoneCount = 3
 			s := state.Project{ActiveDeployment: &state.ActiveDeployment{}}
@@ -189,6 +200,14 @@ func TestCapacityBaseline(t *testing.T) {
 				s.Images[1].Status = state.ImageStatusReady
 			case "task":
 				s.Images[1].Build.TaskID = "ambiguous"
+			case "Virginia partial launch":
+				p.Network.Foundation.ZoneCount = 4
+				s.Images[0].Build.Error.Message = "RunInstances failed: insufficient instance capacity in all 4 public subnet(s) tried: api error InsufficientInstanceCapacity: unavailable"
+				s.Images[1].Build.TaskID = "known-task"
+				s.Images[1].Build.Worker = &common.StagingWorkerSnapshot{InstanceID: "known-worker", InstanceType: "g6e.4xlarge"}
+				if p.Images[0].InstanceType != "g6e.2xlarge" || p.Images[1].InstanceType != "g6e.4xlarge" {
+					t.Fatal("unexpected Virginia hardware")
+				}
 			case "wrong count":
 				p.Network.Foundation.ZoneCount = 4
 			}

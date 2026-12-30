@@ -17,6 +17,40 @@ class QueueTests(unittest.TestCase):
             queue.estimate_compute({"row": usage}, {"g6.2xlarge": 100})
         self.assertEqual(queue.estimate_compute({"row": usage}, {"g6.2xlarge": 100, "c6i.large": 20}), 205)
 
+    def test_december_queue(self):
+        source = Path(__file__).resolve().parents[1]
+        data = (source / "test/e2e/testdata/qualification/campaigns/vllm-0.36.0.json").read_bytes()
+        digest = hashlib.sha256(data).hexdigest()
+        self.assertEqual(digest, "0062245b117ec4e292696a5c35b6e694ba893ea1ce895ea300b8f2f9a94b4d11")
+        manifest = json.loads(data)
+        passed = {"compact", "general-g5", "general-g6", "mistral", "regression"}
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            for row in manifest["rows"]:
+                name = row["id"]
+                if name not in passed:
+                    continue
+                shared = name != "regression"
+                evidence = root / name / "attempt/evidence"
+                folder = evidence / name if shared else evidence
+                folder.mkdir(parents=True)
+                record = dict(schema_version=1, source_commit="a"*40, cli_sha256="b"*64, sidecar_sha256="c"*64,
+                              inference_recovery=False, shared_project=shared, campaign_id=manifest["campaign_id"],
+                              runtime_digest=manifest["runtime_digest"], runtime_version=manifest["runtime_version"],
+                              manifest_sha256=digest, model=row["model"], model_revision=row["revision"], row=name,
+                              results=[dict(ID=k, Status="PASS") for k in queue.required_steps(row, shared)])
+                files = {folder / "results.json": record}
+                if shared:
+                    files[evidence / "campaign.json"] = dict(Setup="PASS", Teardown="PASS", ManifestSHA256=digest,
+                        CLIHash="b"*64, SidecarHash="c"*64, Commit="a"*40, Rows=[dict(ID=name, Status="PASS")])
+                for path, value in files.items():
+                    path.write_text(json.dumps(value))
+                    path.chmod(0o600)
+            report = queue.review(data, root)
+            self.assertEqual(set(report["passed"]), passed)
+            self.assertEqual(report["isolated"], [])
+            self.assertEqual(report["campaign"], ["large", "gemma", "llama"])
+
     def test_review(self):
         source = Path(__file__).resolve().parents[1]
         data = (source / "test/e2e/testdata/qualification/campaigns/vllm-0.36.0.json").read_bytes()
