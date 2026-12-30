@@ -19,6 +19,37 @@ def append(directory, second, step, status):
     path.chmod(0o600)
 
 
+class SupervisorTests(unittest.TestCase):
+    def test_before_bootstrap_and_after_continuation(self):
+        from qualification.scripts.lifecycle import Attempt
+        from datetime import datetime, timezone
+        with tempfile.TemporaryDirectory() as name:
+            root = Path(name).resolve()
+            run = root / "vllm-0.36.0" / "a" / "private"
+            for parent in (run.parent.parent, run.parent, run):
+                parent.mkdir(0o700)
+            with Attempt(run, "run") as first:
+                with first.phase("bootstrap", owner="maintainer"):
+                    now = datetime.now(timezone.utc)
+                    self.assertEqual(monitor.choose(root, now), run)
+                    text = monitor.render(monitor.read_run(run), now)
+                    self.assertIn("bootstrap", text)
+                    self.assertIn("STALE", monitor.render(monitor.read_run(run), now + timedelta(seconds=31)))
+                    with self.assertRaises(BlockingIOError):
+                        with Attempt(run, "recover"):
+                            self.fail("allowed another writer")
+                first.event("pre-deletion audit", "FAIL")
+            with Attempt(run, "cleanup") as second:
+                second.event("independent inventory clean", "PASS")
+            data = monitor.read_run(run)
+            self.assertNotEqual(first.state["invocation"], second.state["invocation"])
+            timeline = "\n".join(monitor.timeline(data))
+            self.assertIn("pre-deletion audit", timeline)
+            self.assertIn("independent inventory clean", timeline)
+            self.assertEqual(len(data["events"]), second.state["sequence"])
+            self.assertEqual(monitor.choose(root, now, True), run)
+
+
 class MonitorTests(unittest.TestCase):
     def setUp(self):
         tmp = tempfile.TemporaryDirectory()

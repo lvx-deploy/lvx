@@ -518,5 +518,18 @@ func (c *sharedWorkloadProject) teardown(ctx context.Context) error {
 	if err := c.checkReadAccess(ctx); err != nil {
 		return err
 	}
-	return errors.Join(c.finishTeardown(ctx), c.verifyFinalInventory(ctx))
+	teardown := c.finishTeardown(ctx)
+	inventory := c.verifyFinalInventory(ctx)
+	return errors.Join(teardown, inventory, recordDisposition(c.dir, "runner inventory", inventory))
+}
+
+func recordDisposition(dir, phase string, err error) error {
+	if dir == "" {
+		return nil
+	}
+	status := "PASS"
+	if err != nil {
+		status = "FAIL"
+	}
+	return recoveryEvent(dir, phase, status)
 }

@@ -72,11 +72,18 @@ def invocation(run):
 
 def choose(root, now, latest=False):
     runs = []
-    for directory in root.glob("vllm-*/*/*/evidence"):
+    for candidate in root.glob("vllm-*/*/*"):
+        directory = candidate / "evidence"
         try:
             run = directory.parent
             for parent in (root, run.parent.parent, run.parent):
                 private_dir(parent)
+            private_dir(run)
+            current = optional(run / "status.json")
+            if current:
+                if latest or (not current["finished"] and 0 <= (now-stamp(current["at"])).total_seconds() < STALE):
+                    runs.append((stamp(current["started"]), run))
+                continue
             window = invocation(run)
             record = read_record(window)
             pulse = heartbeat(window, record)
@@ -122,7 +129,15 @@ def history(root, rows, shared):
 
 
 def read_run(run):
-    window = invocation(run)
+    private_dir(run)
+    current = optional(run / "status.json")
+    supervisor = list(events_at(run, "supervisor")) if current else []
+    try:
+        window = invocation(run)
+    except FileNotFoundError:
+        if not current:
+            raise
+        return dict(current=current, events=supervisor, pulse={}, record={"Active": False}, window=None)
     root = run / "evidence"
     meta = read_private(run / "workspace.json")
     manifest = read_private(run / "manifest.json")
@@ -144,7 +159,7 @@ def read_run(run):
             results[row] = optional(directory / "results.json").get("results") or []
     return dict(window=window, version=manifest["runtime_version"], shared=shared, totals=totals,
                 record=record, pulse=pulse, campaign=campaign, results=results,
-                events=history(root, rows, shared))
+                current=current, events=sorted(supervisor + history(root, rows, shared), key=lambda item: item[0]))
 
 
 def runner_lines(data, now):
@@ -163,7 +178,7 @@ def runner_lines(data, now):
     else:
         status = "No heartbeat | work window " + ("marked open" if active else "closed")
     yield f"LVX Deploy   vLLM {data['version'].lstrip('v')}   {pulse.get('Region', '')}   {now:%H:%M:%S} UTC"
-    yield f"{status}  |  run {record['RunID'][:8]}"
+    yield f"{status}  |  run {record['RunID']}"
     end = stamp(pulse["At"]) if pulse and (pulse["Finished"] or age >= STALE) else now
     if not active:
         # The cleanup allowance is already included in the estimate.
@@ -173,6 +188,7 @@ def runner_lines(data, now):
     ceiling = record.get("CeilingCents", initial["CeilingCents"])
     limit = "uncapped" if initial.get("Uncapped") else f"ceiling ${ceiling/100:.2f}"
     yield f"Work {clock(elapsed)}  |  peak est. ${cents/100:.2f} incl. cleanup  |  {limit}"
+    yield f"Cleanup allowance   ${initial['CleanupReserveCents']/100:.2f}"
     if active and not (initial.get("Uncapped") and initial["Completion"]):
         remaining = (stamp(record["Deadline"]) - now).total_seconds()
         label = "Estimated spending cutoff" if initial["Completion"] else "Work deadline"
@@ -278,21 +294,44 @@ def timeline(data):
 
 
 def render(data, now, width=120, height=30):
-    lines = [*runner_lines(data, now), *activity(data, now)]
+    lines = []
+    state = data.get("current")
+    if state:
+        age = (now - stamp(state["at"])).total_seconds()
+        health = "stopped" if state["finished"] else ("STALE heartbeat" if age < 0 or age >= STALE else "active")
+        lines += [f'Attempt {state["attempt"]}  |  {health}  |  invocation {state["invocation"][:8]}',
+                  f'{state["phase"]}  {state["outcome"]}  |  cleanup owner {state["owner"]}  |  {state["controls"]}']
+        if state.get("failure"):
+            lines.append("Failed phase   " + state["failure"])
+        if state.get("disposition"):
+            lines.append(state["disposition"])
+        if state.get("exposure"):
+            lines.append(state["exposure"])
+        if state.get("access"):
+            lines.append("Last verified access   " + state["access"] + "  |  See runner for cached expiry")
+        if not state["finished"] and data["events"] and (now-data["events"][-1][0]).total_seconds() >= 1800:
+            lines.append("No progress event for 30+ minutes")
+    if any(step=="pre-deletion audit" and status=="FAIL" for _,_,status,step in data["events"]):
+        lines.append("Pre-deletion audit failed")
+    if data["window"] is not None:
+        lines.extend(runner_lines(data, now))
+        lines.extend(activity(data, now))
+    elif state:
+        lines.append("No Go work window yet  |  cached token expiry unknown")
     recent = timeline(data)
     if recent:
         lines += ["", "RECENT EVENTS   UTC", *recent[-max(1, min(10, height-len(lines)-4)):]]
     return "\n".join(clean(line)[:width] for line in lines)
 
 
-def main():
+def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     target = parser.add_mutually_exclusive_group()
     target.add_argument("workspace", type=Path, nargs="?", help="Private run folder containing workspace.json")
     target.add_argument("--latest", action="store_true", help="Open the most recently started invocation")
     parser.add_argument("--once", action="store_true", help="Print a single snapshot")
     parser.add_argument("--events", action="store_true", help="Print the full merged event history in UTC")
-    args = parser.parse_args()
+    args = parser.parse_args(argv)
     run = args.workspace or choose(ROOT, datetime.now(timezone.utc), args.latest)
     interactive = sys.stdout.isatty() and not (args.once or args.events)
     try:
@@ -307,7 +346,8 @@ def main():
             if not interactive:
                 print(body)
                 break
-            done = data["pulse"].get("Finished", not data["record"]["Active"])
+            done = (data["current"]["finished"] if data.get("current")
+                    else data["pulse"].get("Finished", not data["record"]["Active"]))
             print("\033[H\033[J" + body, flush=True)
             if done:
                 break

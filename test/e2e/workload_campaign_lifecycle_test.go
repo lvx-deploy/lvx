@@ -643,7 +643,8 @@ func (c *sharedWorkloadProject) finishTeardown(ctx context.Context) error {
 		}
 		problems = errors.Join(problems, record("cascade requested"))
 		pre, cancel := context.WithTimeout(ctx, 2*time.Minute)
-		problems = errors.Join(problems, checkWorkloadAudit("pre-teardown", c.h.RunLiveContext(pre, "project", "audit")))
+		auditErr := checkWorkloadAudit("pre-teardown", c.h.RunLiveContext(pre, "project", "audit"))
+		problems = errors.Join(problems, auditErr, recordDisposition(c.dir, "pre-deletion audit", auditErr))
 		cancel()
 		if p.OnDeploy == common.ActionDelete {
 			if c.h.RunLiveContextAttached(ctx, "deploy", "--yes", "--keep-local-files", "--wait-services").ExitCode != 0 {
