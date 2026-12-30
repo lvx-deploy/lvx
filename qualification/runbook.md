@@ -104,7 +104,98 @@ Supply a nonzero sequence limit explicitly if the selected build has no matching
 example, [vLLM 0.34.0 build fixes](results/vllm-0.34.0.md#build-fixes) explains why `general-g5`
 requires an explicit `--runtime-arg max-num-seqs=128` to reproduce the reviewed configuration.
 
+## Run a supervised campaign
+
+Use [qualify](qualify) for a new shared campaign. The command belongs to maintainers. It ships
+separately from the public CLI. Run these examples from the repository root. Start with a clean
+checkout and a populated local Go module cache. Preparation uses no AWS credentials.
+
+```bash
+./qualification/qualify prepare 0.36.0
+./qualification/qualify watch
+./qualification/qualify status --attempt "$ATTEMPT"
+```
+
+Copy the printed attempt ID into `ATTEMPT`. The queue reports earlier passes for review. Specify
+`--rows gemma,large,llama` to select that exact order and `--candidate REV` to freeze another CLI
+revision. The runner always comes from the clean checkout. Both revisions must contain identical
+campaign bytes. The private `identity.json` binds the runner, CLI, sidecar, model pins and runtime
+digest. Preserve both checkouts and use the original runner for every continuation.
+
+The supervisor uses one build worker and tests each service before building the next image.
+Gemma goes first by default when pending. A capacity rejection after a sibling launches can leave
+the CLI session blocked. Never replay a partial batch. A confirmed zero-launch rejection keeps
+its retry count and next eligible time through recovery. A fresh approved resume after exhaustion
+can begin another retry schedule. Two service instances still overlap during scaling checks.
+
+### Preview and approve
+
+Read the [credential requirements](#qualification-credentials). Set `LVX_QUALIFICATION_ACCOUNT`
+privately to the approved 12-digit account. The supervisor uses the configured profile and explicit
+region. Review the candidate diff, earlier cleanup exceptions, gated model access, hardware,
+noncompute costs and transfer allowance. The automatic price check covers EC2 compute. A human
+must verify the rest of the envelope against regional prices before approval.
+
+The following example previews the Virginia proposal offline. It grants no approval. The
+example allows a public HTTP endpoint, disposable keys, synthetic traffic and one load generator.
+It proposes uncapped spending, no work deadline and no retention. AWS has no hard billing stop.
+
+```bash
+scope=(--attempt "$ATTEMPT" --region us-east-1 --zones 4 --retention none
+       --uncapped --hourly-cents 800 --fixed-cents 2000 --reserve-cents 2000
+       --cleanup-minutes 120)
+./qualification/qualify run 0.36.0 "${scope[@]}"
+```
+
+Choose `--ceiling USD` in place of `--uncapped` for an estimated cutoff. Add `--minutes MINUTES`
+only for an approved deadline. Choose `--retention idle` only with separate approval for ongoing
+idle costs. The `active` choice also requires approval for indefinite unverified or active SSO
+holds with possible GPU and endpoint charges. The maintainer monitors costs during all holds.
+The preview binds the private scope and checkpoint. After explicit approval, set `APPROVAL` to
+the preview hash and repeat the exact command with both live gates.
+
+```bash
+LVX_E2E_AWS=1 ./qualification/qualify run 0.36.0 "${scope[@]}" --approve "$APPROVAL"
+```
+
+The supervisor checks the CLI and SDK identities, prices, quota, usage, offerings, image digest
+and gated access before bootstrap. It records its heartbeat in `status.json` and its own events
+in `progress.jsonl` beside `workspace.json`. A stale heartbeat grants no permission to retry.
+Use `watch --attempt "$ATTEMPT" --events` to see the merged timeline. If the command stops,
+inspect the current project, checkpoint, inventory and cleanup owner before continuing.
+
+### Controls and recovery
+
+Use the full active work-window ID from status for requests. Confirm ongoing idle charges before
+requesting a pause. Wait for a verified checkpoint. An abort requests teardown. Follow it through
+[cleanup and disposition](#cleanup-and-disposition).
+
+```bash
+./qualification/qualify pause --run-id "$RUN_ID" --approve-idle-charges
+./qualification/qualify abort --run-id "$RUN_ID"
+./qualification/qualify extend --run-id "$RUN_ID" --until "$UNTIL"
+./qualification/qualify raise --run-id "$RUN_ID" --usd "$NEW_TOTAL"
+```
+
+The last two commands preview a change. Repeat with `--approve` only after explicit approval.
+Controls become available when the Go work window opens. Before that point, monitor bootstrap
+and verify ownership after any interruption. Never start a competing writer.
+
+Preview `resume`, `recover` or `cleanup` with the same scope options and no version argument.
+Use `resume` for an idle pause and `recover` for an unverified savepoint after checking that
+the prior writer stopped. Use `cleanup` with `--retention none` once teardown starts. Each
+continuation requires fresh approval, its own preview hash and both live gates. If no valid
+checkpoint remains after handoff, cleanup performs read-only checks. Investigate any remaining
+resources using the original project and the [failure procedure](#diagnose-a-qualification-failure).
+
+Review private inventory counts and the verified evidence archive. Confirm exact resource
+absence, external cleanup and privacy separately. A clean inventory cannot turn a failed test
+or audit into a pass. Keep the [original evidence](#original-evidence) and update the version
+summary before making a release decision.
+
 ## Find a qualification project
+
+For legacy workspaces and isolated scenarios, use the matching checkout and procedure below.
 
 From the clean CLI checkout, prepare one private workspace per attempt with the
 [workspace script](scripts/qualification_workspace.py). This local step freezes the current
@@ -243,15 +334,16 @@ Neither check can detect two matching but incorrect inputs.
 
 ### Watch a qualification
 
-From the active CLI checkout, open a second terminal after the runner starts its work window.
+Open a second terminal as soon as supervised preparation prints the attempt ID. A legacy runner
+becomes discoverable when its Go work window opens.
 
 ```bash
-python3 -B qualification/monitor/qualification_monitor.py
+./qualification/qualify watch
 ```
 
 The monitor finds the active workspace under `../qualification-evidence/` and refreshes every
 five seconds. Press **Ctrl-C** to close the monitor. The runner keeps working. If more than one
-run is active, pass the workspace containing `workspace.json`. A resumed campaign keeps the same
+run is active, use `--attempt ID` or pass the workspace to the legacy monitor. A resumed campaign keeps the same
 workspace. The monitor reads its newest work window and merges events from earlier invocations.
 
 ```bash

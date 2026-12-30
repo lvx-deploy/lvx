@@ -137,6 +137,10 @@ def read_run(run):
     except FileNotFoundError:
         if not current:
             raise
+        if (run / "evidence").exists():
+            private_dir(run / "evidence")
+            supervisor.extend(events_at(run / "evidence", "campaign"))
+            supervisor.sort(key=lambda event: event[0])
         return dict(current=current, events=supervisor, pulse={}, record={"Active": False}, window=None)
     root = run / "evidence"
     meta = read_private(run / "workspace.json")

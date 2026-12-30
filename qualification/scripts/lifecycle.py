@@ -31,7 +31,8 @@ def atomic(path, value):
 
 
 class Attempt:
-    def __init__(self, run, action):
+    def __init__(self, run, action, expected_status=None):
+        self.expected_status = expected_status
         self.run = run
         self.action = action
         self.stop = threading.Event()
@@ -46,6 +47,10 @@ class Attempt:
         self.fd = os.open(self.run / "writer.lock", os.O_CREAT | os.O_RDWR | os.O_NOFOLLOW, 0o600)
         try:
             fcntl.flock(self.fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            if self.expected_status:
+                from .freeze import sha
+                if sha(self.status) != self.expected_status:
+                    raise ValueError("Approval is stale. Preview this attempt again")
             stream = self.run / "progress.jsonl"
             if stream.exists():
                 info = stream.lstat()

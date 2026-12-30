@@ -22,7 +22,9 @@ unverified resources with separate approval. Verify teardown or report continuin
 [Plan four zones or all three](runbook.md#choose-qualification-zones) and confirm
 build concurrency and CPU staging. Use one deploy per batch except for
 [verified pre-launch capacity retries](runbook.md#retry-image-worker-capacity).
-Use automatic scheduling by default. Test one service at a time after the first batch verifies.
+For new [supervised campaigns](runbook.md#run-a-supervised-campaign), use one worker until
+selective partial recovery is proven. Use automatic scheduling within that limit. Test one
+service at a time after its build verifies. In approved two-worker harness runs, follow these rules.
 Allow one later build during single-instance checks within approved limits. Verify worker
 termination before scaling. Stop if setup, staging or a build fails, or a row cannot restore the
 verified baseline. Keep unattempted rows marked `NOT RUN` and report cleanup separately. Never chain

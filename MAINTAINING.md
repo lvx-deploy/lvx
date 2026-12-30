@@ -139,6 +139,9 @@ the newer one blocks a supported workload.”
 for the candidate, account, profile, region, resource limits, time, spending, and cleanup owner. A
 tracking issue or previous run grants no authorization.
 
+Start new shared campaigns with the [maintainer command](qualification/runbook.md#run-a-supervised-campaign).
+Keep the release watcher separate from the local campaign monitor.
+
 1. Check the [credential locator](qualification/runbook.md#qualification-credentials). Keep
    credentials and project files private.
 2. Follow [configuration and preflight](qualification/runbook.md#configure-and-preflight).

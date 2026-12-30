@@ -50,6 +50,15 @@ just to diagnose an attempt.
 
 ## Live work and decisions
 
+Use [the supervised campaign](../../../qualification/runbook.md#run-a-supervised-campaign) for
+new shared attempts. Run `./qualification/qualify prepare VERSION`. Report the exact candidate,
+runner, manifest, rows, scope, spending and retention choices. Preview each action offline.
+Only supply the matching preview hash and live gate after explicit approval. Watch the attempt
+from preparation through final inventory. Use the same command for status, pause, abort, resume,
+recover, cleanup and limit changes. Keep the original frozen tools for historical workspaces.
+Use one build worker for the remaining 0.36.0 rows and seek approval for Gemma first. Never
+replay a partial launch. Reconcile the original operation or clean up within approved scope.
+
 Use the private workspace procedure in qualification/runbook.md#find-a-qualification-project
 for each fresh campaign or isolated row. Share the local workspace path with the maintainer at setup
 and on exit, including failures. Keep runner output in logs/runner.log, and use the real project
@@ -82,7 +91,7 @@ mismatches before spending. Never shorten the run or skip work based on forecast
 credential expiry. Verify CLI and fresh SDK access and monitor renewal independently.
 
 Share the [read-only monitor](../../../qualification/runbook.md#watch-a-qualification)
-command `python3 -B qualification/monitor/qualification_monitor.py` at launch. Use `--once` for snapshots and
+command `./qualification/qualify watch` at launch. Use `--once` for snapshots and
 `--events` for the merged history. Check the runner log and work-window status. A fresh heartbeat
 cannot establish AWS access or worker progress. Check stalled progress against the actual worker or
 service before intervening. At a cutoff reminder, check cleanup access. Preview a higher finite

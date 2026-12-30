@@ -245,7 +245,7 @@ def control(args, record):
     print(f"Runner confirmed the new deadline {args.until}.")
 
 
-def main():
+def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     commands = parser.add_subparsers(dest="command", required=True)
     commands.add_parser("check", help="Verify the exported qualification limits before bootstrap")
@@ -266,7 +266,7 @@ def main():
     extension.add_argument("--until", required=True, help="New UTC deadline")
     extension.add_argument("--run-id")
     extension.add_argument("--approve", action="store_true", help="Confirm explicit maintainer approval")
-    args = parser.parse_args()
+    args = parser.parse_args(argv)
     try:
         if args.command == "check":
             check(os.environ)

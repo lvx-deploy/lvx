@@ -5,6 +5,9 @@ If you’re evaluating LVX Deploy, start with
 and [supported inference](../docs/03-guides/supported-inference.md) for the current support
 contract.
 
+Maintainers can [prepare and watch a shared campaign](runbook.md#run-a-supervised-campaign)
+with `./qualification/qualify`. Start the watcher as soon as preparation prints an attempt ID.
+
 For qualification results, choose the summary that matches your question.
 
 - [vLLM 0.36.0 review](results/vllm-0.36.0.md) covers the offline comparison, the passing AWS T4
