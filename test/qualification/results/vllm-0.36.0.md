@@ -11,7 +11,9 @@ cleanup. The [Qwen 4B and Ministral run](#ohio-qwen-4b-and-ministral) built both
 runner error blocked Qwen overlap before the Ministral service ran.
 [Ohio capacity blocked the retry](#ohio-qwen-4b-and-ministral-capacity-retry) before either worker
 launched. [Northern Virginia](#northern-virginia-qwen-4b-and-ministral) passed both rows and final
-cleanup. **Five of eight configurations have passed** across the recorded revisions.
+cleanup. [A partial launch in Virginia](#northern-virginia-partial-image-launch) blocked the next
+batch when EC2 could not supply the Gemma worker. **Five of eight configurations have passed**
+across the recorded revisions.
 
 The recommended default remains `vllm@v0.34.0`. Two stable releases have shipped since that default.
 [The 0.36.0 review](https://github.com/lvx-deploy/lvx/issues/8) includes changes from
@@ -483,6 +485,39 @@ cascade and checks took 2m 32s. Both audits, scoped discovery and 41 independent
 passed. The 11 remaining tags referred to eight terminated or absent instances, two absent snapshots
 and a deleted NAT gateway. No live project resources remained. No manual deletion was needed. The
 private scan flagged no credentials or inference payloads.
+
+### Northern Virginia partial image launch
+
+**December 29, 2026 UTC · BLOCKED.** Candidate
+`5972ec47669b5fde052ff2be3fe99ada7a56e131` selected `large,gemma,llama` with automatic scheduling.
+The [manifest](../../e2e/testdata/qualification/campaigns/vllm-0.36.0.json) and runtime digest
+matched the [previous Virginia run](#northern-virginia-qwen-4b-and-ministral). Earlier passes
+remain on their original revisions. The production code and model pins were unchanged.
+
+- CLI SHA-256 was `2a57e08b0424b9cdda2fc6ede5677e0b6bed7aa21b15908dfed1df2a87ccd321`.
+- Linux AMD64 `lvx-auth` SHA-256 was
+  `33e468570ba38953bf16550c4ead3ba32d35da9153f0c58485f27c311e63d849`.
+
+Offline checks, CLI and SDK identity, Docker digest and pinned weight access checks passed,
+including gated Llama access. All four selected zones in `us-east-1` offered the required types.
+The account had 64 G/VT vCPUs and none in use at preflight. The approved peak was two GPUs and
+32 G/VT vCPUs. This run had no overall deadline or spending ceiling. Planning allowances were
+$8 per hour, $20 fixed and $20 for two cleanup hours. Actual charges are unknown.
+
+**Network PASS. Image batch BLOCKED.** Network setup took 4m 17s. The first batch stopped after
+2m 06s. EC2 launched the `g6e.4xlarge` Qwen worker but returned `InsufficientInstanceCapacity`
+for the `g6e.2xlarge` Gemma worker across all four public subnets. The runner could not verify
+an unlaunched batch, so neither the capacity retries nor the idle pause applied. It initiated
+cleanup. Neither image completed. The Llama build and all three service tests were `NOT RUN`.
+This attempt produced no evidence about model startup or vLLM compatibility.
+
+**Runner teardown FAIL. Independent cleanup verification PASS.** The pre-deletion audit reported
+the one Qwen worker as an orphan. The runner terminated the worker and completed the cascade.
+It preserved the audit failure and left the checkpoint at `inventory pending`. After teardown,
+38 independent inventory queries succeeded. The two residual tags identified the terminated
+instance and a deleted NAT gateway. The follow-up project audit and scoped purge preview were
+clean. No live project resources remained. The private scan found no credentials or inference
+payloads. The attempt took 18m 38s including 8m 58s for teardown.
 
 ## Remaining qualification
 
