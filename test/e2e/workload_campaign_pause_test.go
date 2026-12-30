@@ -112,6 +112,8 @@ func lockCampaignProject(dir string) (*os.File, error) {
 // Keep the resume token inside the atomically replaced campaign result.
 // No local profiles, credentials, environment dumps or serialized projects.
 type campaignPause struct {
+	Rejections      int
+	RetryAt         time.Time
 	Pending         int             `json:",omitempty"`
 	Change          *campaignChange `json:",omitempty"`
 	Active          *campaignActive `json:",omitempty"`

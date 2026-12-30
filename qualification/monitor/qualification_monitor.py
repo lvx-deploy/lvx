@@ -228,6 +228,10 @@ def activity(data, now):
     if point:
         phase = (point.get("Change") or {}).get("Phase", "")
         yield f"Checkpoint   {point['Reason']}   {phase}"
+    if point.get("Rejections"):
+        when = point.get("RetryAt", "")
+        yield f'Capacity rejections {point["Rejections"]}  |  ' + (
+            "retry schedule exhausted" if when.startswith("0001") else "eligible at " + when)
     if active.get("Prefetch"):
         yield f"Concurrent image worker recorded for {active['Prefetch']['Row']}"
     for task in ("Scale", "Media"):
@@ -258,6 +262,11 @@ def activity(data, now):
         if phase["Name"] in ("image build and resume", "verify built images"):
             for row in phase["Rows"]:
                 images[row] = phase["Status"]
+    for _, _, status, step in data["events"]:
+        if step.startswith("image qual-") and status == "BLOCKED":
+            row, _, outcome = step[len("image qual-"):].partition(" ")
+            if images.get(row) in ("BLOCKED", "FAIL", "IN PROGRESS"):
+                images[row] = outcome
     for row, total in data["totals"].items():
         results = data["results"].get(row) or []
         count = len(passed[row])

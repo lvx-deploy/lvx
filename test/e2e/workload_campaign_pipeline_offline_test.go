@@ -226,11 +226,15 @@ func TestCampaignPipelineRemainingRows(t *testing.T) {
 		{"", "", 16, false, "build large;serve large;concurrent gemma;serve gemma;concurrent llama;serve llama"},
 		{"", "", 0, true, "build large,gemma;serve large;serve gemma;build llama;serve llama"},
 		{"0", "", 0, false, "build large,gemma;build llama;serve large;serve gemma;serve llama"},
+		{"", "1", 0, false, "build gemma;serve gemma;build large;serve large;build llama;serve llama"},
 		{"", "1", 0, false, "build large;serve large;build gemma;serve gemma;build llama;serve llama"},
 	} {
 		t.Run(tc.want, func(t *testing.T) {
 			env := campaignEnv(t)
 			env[envCampaignRows] = "large,gemma,llama"
+			if strings.HasPrefix(tc.want, "build gemma;") {
+				env[envCampaignRows] = "gemma,large,llama"
+			}
 			env[EnvE2EAWSRequireHuggingFace] = "1"
 			env[EnvE2EAWSMaxGVTvCPUs] = "32"
 			env[envPipeline], env[envBuildConcurrency] = tc.mode, tc.workers

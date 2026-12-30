@@ -45,8 +45,10 @@ var (
 )
 
 type capacityBatch struct {
-	images  []plan.Image
-	binding string
+	images     []plan.Image
+	binding    string
+	rejections int
+	next       time.Time
 }
 
 // Validate the exact CREATEs before projecting the settled baseline on copies.
@@ -196,7 +198,7 @@ func (c *sharedWorkloadProject) restoreCapacity(p plan.Project, s state.Project,
 		}
 		c.models[pin] = img.ModelID
 	}
-	c.capacity = &capacityBatch{images, cp.Binding}
+	c.capacity = &capacityBatch{images: images, binding: cp.Binding, rejections: cp.Rejections, next: cp.RetryAt}
 	return nil
 }
 
@@ -251,7 +253,7 @@ func (c *sharedWorkloadProject) capacityCheckpoint(ctx context.Context) (*campai
 	if err != nil || (c.capacity.binding != "" && binding != c.capacity.binding) {
 		return nil, fmt.Errorf("capacity project changed")
 	}
-	cp := &campaignPause{Reason: saveCapacity, Served: c.served, Pending: len(c.capacity.images), At: time.Now().UTC(), NAT: c.baseline.nat, Built: len(c.ready), Binding: binding, CacheRepository: c.cacheRepository}
+	cp := &campaignPause{Rejections: c.capacity.rejections, RetryAt: c.capacity.next, Reason: saveCapacity, Served: c.served, Pending: len(c.capacity.images), At: time.Now().UTC(), NAT: c.baseline.nat, Built: len(c.ready), Binding: binding, CacheRepository: c.cacheRepository}
 	p, s, err := c.read()
 	if err != nil {
 		return nil, err

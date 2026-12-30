@@ -64,10 +64,35 @@ func watchWorkloadImages(ctx context.Context, h *TestHelper, repo *repository.Pr
 			}
 		}
 		if watch == nil {
+			if shared != nil {
+				for _, im := range images {
+					if err := recoveryEvent(shared.dir, "image submission "+im.Name, "RUNNING"); err != nil {
+						return nil, err
+					}
+				}
+			}
 			first := h.RunLiveContextDetachAfter(ctx, markers, "deploy", "--yes")
 			if first.ExitCode != 0 || !strings.Contains(first.Output, "resume in-flight deployment watch") || strings.Contains(first.Output, "Image build complete") || strings.Contains(first.Output, "Deployment complete") {
 				writeWorkloadCommandDiagnostic("image-detach-output.txt", first.Output)
 				if current, err := repo.ReadState(); err == nil {
+					if shared != nil {
+						for _, im := range images {
+							outcome := "unverified"
+							for _, item := range current.Images {
+								if item.ID != im.ID {
+									continue
+								}
+								if item.Build.Worker != nil && item.Build.Worker.InstanceID != "" {
+									outcome = "launched"
+								} else if workloadImageCapacityBlocked(current, im.ModelID) {
+									outcome = "capacity rejected"
+								}
+							}
+							if err := recoveryEvent(shared.dir, "image "+im.Name+" "+outcome, "BLOCKED"); err != nil {
+								return nil, err
+							}
+						}
+					}
 					for _, image := range images {
 						if workloadImageCapacityBlocked(current, image.ModelID) {
 							if shared != nil && ctx.Err() == nil && capacityLaunchFailure(first) {
@@ -96,6 +121,11 @@ func watchWorkloadImages(ctx context.Context, h *TestHelper, repo *repository.Pr
 			if shared != nil {
 				if err := shared.saveWorker(watch); err != nil {
 					return nil, err
+				}
+				for _, im := range images {
+					if err := recoveryEvent(shared.dir, "image submission "+im.Name, "RECORDED"); err != nil {
+						return nil, err
+					}
 				}
 			}
 		}

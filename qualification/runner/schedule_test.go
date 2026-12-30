@@ -63,3 +63,12 @@ func TestStop(t *testing.T) {
 		t.Fatal("unsafe continuation")
 	}
 }
+
+func TestResumeCapacity(t *testing.T) {
+	calls := 0
+	var waited []time.Duration
+	err := Retry(2, func() error { calls++; return Rejected }, func(int, time.Duration) error { return nil }, func(d time.Duration) error { waited = append(waited, d); return nil })
+	if err != Exhausted || calls != 3 || !slices.Equal(waited, []time.Duration{10 * time.Minute, 15 * time.Minute}) {
+		t.Fatal(calls, waited, err)
+	}
+}

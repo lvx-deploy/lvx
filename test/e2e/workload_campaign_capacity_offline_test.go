@@ -22,6 +22,9 @@ import (
 	"testing"
 	"time"
 
+	"lvx-deploy/internal/deploy/inflight"
+	"lvx-deploy/internal/planner"
+	"lvx-deploy/internal/types"
 	"lvx-deploy/internal/types/common"
 	"lvx-deploy/internal/types/plan"
 	"lvx-deploy/internal/types/state"
@@ -312,5 +315,24 @@ func TestCampaignCapacityPauseAndResume(t *testing.T) {
 				t.Fatal(err, setup, cleanup, services)
 			}
 		})
+	}
+}
+
+// Replaying the original two-image intent cannot guarantee a watch-only
+// session. A ready model makes the rejected sibling independently actionable.
+func TestCampaignVirginiaSession(t *testing.T) {
+	project := &types.Project{Assets: types.ProjectAssets{
+		Images:      []plan.Image{{Component: plan.Component{ID: "img-large"}, ModelID: "mdl-large"}, {Component: plan.Component{ID: "img-gemma", OnDeploy: common.ActionCreate}, ModelID: "mdl-gemma"}},
+		StateImages: []state.Image{{Component: state.ComponentID("img-large"), Status: state.ImageStatusBuilding}, {Component: state.ComponentID("img-gemma"), Status: state.ImageStatusError}},
+		StateModels: []state.Model{{Component: state.ComponentID("mdl-large"), Status: state.ModelStatusReady}, {Component: state.ComponentID("mdl-gemma"), Status: state.ModelStatusReady}},
+	}}
+	deployed := &types.Project{Assets: types.ProjectAssets{StateImages: project.Assets.StateImages, StateModels: project.Assets.StateModels}}
+	ops, err := planner.BuildExecutionPlan(project, deployed, planner.ExecutionPlanOptions{Mode: planner.PlanModeLocal})
+	if err != nil {
+		t.Fatal(err)
+	}
+	report := inflight.Report{ImageBuilds: []inflight.Item{{Kind: inflight.KindImageBuild, ID: "img-large"}}}
+	if inflight.ClassifyDeploySession(ops, report, project) != inflight.SessionBlocked {
+		t.Fatal("review partial launch policy before allowing watch")
 	}
 }

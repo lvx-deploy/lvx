@@ -138,7 +138,21 @@ func (c *sharedWorkloadProject) build(ctx context.Context, batch []workloadMatri
 		}
 	}
 	if err == nil {
-		err = retryCapacity(func() error {
+		start := 0
+		if c.capacity != nil {
+			start = c.capacity.rejections
+			if start == 5 && c.capacity.next.IsZero() {
+				// Exhaustion can be revisited only after a fresh, explicit
+				// continuation handoff and verified idle inventory.
+				start = 0
+			} else if start < 1 || start > 4 || c.capacity.next.IsZero() {
+				return fmt.Errorf("missing capacity retry receipt")
+			}
+			if err := waitForCapacity(ctx, c.budget, time.Until(c.capacity.next)); err != nil {
+				return err
+			}
+		}
+		err = qual.Retry(start, func() error {
 			// Keep the last verified point on disk until the retry can actually start.
 			if c.capacity != nil {
 				if _, err := c.capacityCheckpoint(ctx); err != nil {
@@ -149,7 +163,14 @@ func (c *sharedWorkloadProject) build(ctx context.Context, batch []workloadMatri
 				}
 			}
 			return measure(phaseImages, ids, func() error { return c.buildBatch(ctx, batch) })
-		}, func(attempt int) error {
+		}, func(attempt int, delay time.Duration) error {
+			if c.capacity == nil {
+				return fmt.Errorf("missing rejected batch")
+			}
+			c.capacity.rejections = attempt + 1
+			if delay > 0 {
+				c.capacity.next = time.Now().UTC().Add(delay)
+			}
 			capture, cancel := context.WithTimeout(ctx, time.Minute)
 			defer cancel()
 			if err := captureWorkloadEvidence(capture, c.runner, c.scope, c.project.Dir, dir, attempt+2, "worker capacity", "", since, nil, errWorkerCapacity); err != nil {
