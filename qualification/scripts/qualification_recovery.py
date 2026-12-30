@@ -13,7 +13,7 @@ import signal
 import subprocess
 import time
 
-SOURCE = Path(__file__).resolve().parents[1]
+SOURCE = Path(__file__).resolve().parents[2]
 PREFIX = "LVX_E2E_AWS_"
 PRIMARY = "TestInferenceRecoveryAWS"
 CLEANUP = "TestInferenceRecoveryCleanupAWS"
@@ -100,7 +100,7 @@ class Recovery:
 
     def verify(self, starting):
         expected = {"../lvx", "../lvx-auth-linux-amd64", "../recovery.test",
-                    "test/e2e/testdata/qualification/campaigns/vllm-0.34.0.json"}
+                    "qualification/campaigns/vllm-0.34.0.json"}
         for line in self.data["checksums"]:
             digest, name = line.split("  ", 1)
             require(name in expected and hashlib.sha256((SOURCE / name).read_bytes()).hexdigest() == digest,
@@ -139,7 +139,7 @@ class Recovery:
                 env[PREFIX + "RECOVERY_" + key + "_SHA256"] = digest
         env.update(json.loads(subprocess.check_output(
             ["go", "env", "-json", "GOCACHE", "GOPATH", "GOMODCACHE"], cwd=SOURCE, env=env)))
-        helpers = runpy.run_path(str(SOURCE / "scripts/qualification-env.py"))
+        helpers = runpy.run_path(str(SOURCE / "qualification/scripts/qualification-env.py"))
         config = helpers["load_config"](Path.home() / ".config/lvx-deploy/qualification.json")
         # The run sheet identifies the approved region. The locator supplies
         # the operator profile and token source and keeps its normal default.

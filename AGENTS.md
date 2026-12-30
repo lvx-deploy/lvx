@@ -6,7 +6,7 @@ Read `../AGENTS.md` when present for the workflow across the CLI and website rep
 Use **LVX Deploy** in prose, `lvx` for the command, and the actual names of identifiers such as
 `lvx-auth`. AWS is the only implemented provider. The
 [supported inference guide](docs/03-guides/supported-inference.md) defines the public contract.
-Follow the [support expansion policy](test/qualification/policy.md#support-expansion) before
+Follow the [support expansion policy](qualification/policy.md#support-expansion) before
 advertising new workloads, hardware, runtimes, or routes.
 
 ## Working locally
@@ -27,7 +27,7 @@ env -u LVX_E2E_AWS NO_COLOR=1 go test ./... -count=1 -timeout 20m
 ```
 
 Never start live AWS work without explicit authorization. For an authorized qualification run,
-follow the [credential lookup procedure](test/qualification/runbook.md#qualification-credentials).
+follow the [credential lookup procedure](qualification/runbook.md#qualification-credentials).
 Check `~/.config/lvx-deploy/qualification.json` before asking for setup. Never print credentials or
 commit project files, secrets, or raw logs.
 
@@ -131,33 +131,8 @@ replace `HEAD` with the branch's base commit. This check is local and read-only.
 
 ## vLLM release reviews
 
-Follow the [release assessment](MAINTAINING.md#review-a-vllm-release) and the
-[qualification skill](.agents/skills/qualify-vllm/SKILL.md). Review every stable release, including
-skipped versions. Explain the benefit to users separately from the tests required. Draft a public
-decision with a reason and next step for each version. Keep the
-[release status](docs/03-guides/supported-inference.md#vllm-release-status) consistent with
-maintainer decisions. Get authorization before posting, running AWS tests or promoting a runtime.
-
-Keep lifecycle regression isolated. For approved compatibility rows, follow the
-[shared campaign procedure](test/qualification/runbook.md#shared-compatibility-campaign). One runner
-owns the project, budget and final teardown.
-[Run to completion](test/qualification/runbook.md#confirm-the-work-window) by default. Confirm a
-spending ceiling or explicit uncapped approval and an independent cleanup reserve. Set a work
-deadline only when requested. Never shorten it to match a forecast or credential expiry. Use
-[operator controls](test/qualification/runbook.md#control-an-active-run) for an authorized abort or
-pause. Distinguish a verified pause from a
-[savepoint awaiting verification](test/qualification/runbook.md#recover-a-completed-step). Only hold
-unverified resources with separate approval. Verify teardown or report continuing charges.
-[Plan four zones or all three](test/qualification/runbook.md#choose-qualification-zones) and confirm
-build concurrency and CPU staging. Use one deploy per batch except for
-[verified pre-launch capacity retries](test/qualification/runbook.md#retry-image-worker-capacity).
-Use automatic scheduling by default. Test one service at a time after the first batch verifies.
-Allow one later build during single-instance checks within approved limits. Verify worker
-termination before scaling. Stop if setup, staging or a build fails, or a row cannot restore the
-verified baseline. Keep unattempted rows marked `NOT RUN` and report cleanup separately. Never chain
-isolated AWS scenarios in a shared project. On failure or pause,
-[review the evidence](test/qualification/runbook.md#diagnose-a-qualification-failure) and recommend
-a next action with confidence, cost and applicable recovery options.
+Follow the [qualification maintainer guide](qualification/AGENTS.md) for release reviews, live
+campaigns, checkpoint recovery and cleanup. Obtain explicit authorization before live work.
 
 ## Documentation and qualification
 
@@ -172,12 +147,12 @@ a next action with confidence, cost and applicable recovery options.
   `../lvxdeploy.com/`. Local sync includes uncommitted edits. For authorized publication, push the
   reviewed CLI commit, pin its full SHA in the site's `docs-source.json`, and run
   `pnpm build:release`.
-- Follow the [retention policy](test/qualification/policy.md#results-and-retention). Update one
+- Follow the [retention policy](qualification/policy.md#results-and-retention). Update one
   summary per runtime version or the shared
-  [feature coverage](test/qualification/results/feature-coverage.md). Preserve failures,
+  [feature coverage](qualification/results/feature-coverage.md). Preserve failures,
   corrections, decisions, and cleanup exceptions. Include tested revisions and binary hashes in the
   summary. Keep raw evidence, private paths, and archive checksums outside the checkout. Follow the
-  [runbook](test/qualification/runbook.md#original-evidence). Never add per-run reports. New
+  [runbook](qualification/runbook.md#original-evidence). Never add per-run reports. New
   document categories require maintainer approval.
 - Publish only successful combinations in
   [tested deployments](docs/05-references/tested-deployments.md). Link existing guides. A passing

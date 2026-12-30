@@ -27,7 +27,7 @@ import (
 	"strings"
 )
 
-const workloadCampaignDir = "testdata/qualification/campaigns"
+const workloadCampaignDir = "../../qualification/campaigns"
 const EnvE2EAWSWorkloadManifest = "LVX_E2E_AWS_WORKLOAD_MANIFEST"
 
 type workloadMatrixRow struct {

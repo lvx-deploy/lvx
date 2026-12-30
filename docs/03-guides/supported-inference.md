@@ -136,7 +136,7 @@ The [quick start](../01-getting-started/03-quick-start.md) uses these settings.
 | Image worker and service | `g5.xlarge` when available   |
 
 Adjust these choices for your workload. Maintainers record exact revisions, results, and limitations
-in the [release test evidence](../../test/qualification/README.md).
+in the [release test evidence](../../qualification/README.md).
 
 ## Current limitations
 

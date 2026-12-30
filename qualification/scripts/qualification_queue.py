@@ -146,10 +146,10 @@ def main():
     args = parser.parse_args()
     if not re.fullmatch(r"[0-9]+\.[0-9]+\.[0-9]+", args.version):
         parser.error("Expected a numeric runtime version")
-    source = Path(__file__).resolve().parents[1]
+    source = Path(__file__).resolve().parents[2]
     name = "vllm-" + args.version
     try:
-        data = (source / "test/e2e/testdata/qualification/campaigns" / (name + ".json")).read_bytes()
+        data = (source / "qualification/campaigns" / (name + ".json")).read_bytes()
         report = review(data, source.parent / "qualification-evidence" / name, args.retest)
     except (OSError, ValueError, KeyError, TypeError, AttributeError):
         parser.error("Cannot verify the manifest or private evidence. Review the local records.")

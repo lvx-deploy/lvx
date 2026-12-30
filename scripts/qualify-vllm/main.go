@@ -36,7 +36,7 @@ import (
 	"github.com/google/go-containerregistry/pkg/crane"
 )
 
-const campaignDir = "test/e2e/testdata/qualification/campaigns"
+const campaignDir = "qualification/campaigns"
 
 var (
 	stableTag     = regexp.MustCompile(`^v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$`)

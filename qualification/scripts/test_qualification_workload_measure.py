@@ -3,7 +3,7 @@ import asyncio
 import unittest
 from unittest import mock
 
-import qualification_workload_measure as measure
+from . import qualification_workload_measure as measure
 
 
 class FakeTokenizer:

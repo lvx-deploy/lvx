@@ -4,7 +4,7 @@ from pathlib import Path
 import tempfile
 import unittest
 
-import qualification_monitor as monitor
+from . import qualification_monitor as monitor
 
 
 def write(path, obj):

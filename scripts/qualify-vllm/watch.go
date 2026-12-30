@@ -77,7 +77,7 @@ func watch(base, who string, publish bool, get githubAPI, resolve digestLookup) 
 
 Container digest at discovery: %s
 
-Follow test/qualification/runbook.md manually or give a coding agent this prompt in the CLI checkout:
+Follow qualification/runbook.md manually or give a coding agent this prompt in the CLI checkout:
 
     Follow .agents/skills/qualify-vllm/SKILL.md for vLLM %s.
     Review compatibility, prepare the candidate, and run offline checks. Stop before AWS.

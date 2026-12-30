@@ -60,10 +60,10 @@ class LinkTests(unittest.TestCase):
     def test_qualification_evidence_keeps_link_coverage(self):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
-            record = root / 'test/qualification/results/feature-coverage.md'
+            record = root / 'qualification/results/feature-coverage.md'
             record.parent.mkdir(parents=True)
             record.write_text('[moved guide](../policy.md)\n')
-            guide = root / 'test/qualification/policy.md'
+            guide = root / 'qualification/policy.md'
             guide.write_text('# Qualification\n')
             fixture = root / 'test/e2e/testdata/example.md'
             fixture.parent.mkdir(parents=True)

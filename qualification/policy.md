@@ -1,9 +1,9 @@
 # Qualification policy
 
 Qualification records what LVX Deploy exercised on an exact candidate and configuration. Users
-should read [tested deployments](../../docs/05-references/tested-deployments.md). Maintainers use
+should read [tested deployments](../docs/05-references/tested-deployments.md). Maintainers use
 the [runbook](runbook.md) to execute checks and [results](README.md) to assess outcomes. The
-[supported-inference guide](../../docs/03-guides/supported-inference.md) owns support claims.
+[supported-inference guide](../docs/03-guides/supported-inference.md) owns support claims.
 
 ## Choose the checks
 
@@ -49,7 +49,7 @@ nor runtime promotion.
 Keep raw reports, logs, and per-attempt data outside the repository. Follow
 [evidence retention](runbook.md#original-evidence) before pruning anything. Never discard unique
 uncommitted evidence. Publish only successful combinations and what they demonstrated in
-[tested deployments](../../docs/05-references/tested-deployments.md).
+[tested deployments](../docs/05-references/tested-deployments.md).
 
 ## Runtime promotions
 
@@ -61,7 +61,7 @@ does not approve a final release candidate. See the
 assess intervening changes, and record required reruns or justified reuse. Separate candidate passes
 do not establish a same-candidate matrix.
 
-Use the [release assessment](../../MAINTAINING.md#decide-whether-to-run-live-tests) to decide
+Use the [release assessment](../MAINTAINING.md#decide-whether-to-run-live-tests) to decide
 whether the benefit warrants testing. Check every campaign row offline before requesting live work.
 For a default change, the minimum representative live suite covers four rows.
 

@@ -1,8 +1,8 @@
 # Qualification evidence
 
 If you’re evaluating LVX Deploy, start with
-[tested deployments](../../docs/05-references/tested-deployments.md) for model and GPU combinations
-and [supported inference](../../docs/03-guides/supported-inference.md) for the current support
+[tested deployments](../docs/05-references/tested-deployments.md) for model and GPU combinations
+and [supported inference](../docs/03-guides/supported-inference.md) for the current support
 contract.
 
 For qualification results, choose the summary that matches your question.
@@ -47,7 +47,7 @@ After each run, update the runtime version summary or the shared feature summary
 [template](result-template.md) and follow the [retention policy](policy.md#results-and-retention).
 Full reports stay in [private evidence storage](runbook.md#original-evidence).
 
-The [campaign manifests](../e2e/testdata/qualification/campaigns/) remain immutable test inputs
+The [campaign manifests](campaigns/) remain immutable test inputs
 under `test/e2e/`; they are separate from execution results and do not authorize cloud work.
 Markdown and link checks cover this evidence folder; the website imports none of it as standalone
 pages.

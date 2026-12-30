@@ -86,7 +86,7 @@ func TestWorkWindowLiveOperator(t *testing.T) {
 	until := b.WorkDeadline.Add(5 * time.Minute)
 	run := func(want bool, args ...string) string {
 		t.Helper()
-		cmd := exec.Command("python3", append([]string{"-B", "../../scripts/qualification_window.py"}, args...)...)
+		cmd := exec.Command("python3", append([]string{"-B", "../../qualification/scripts/qualification_window.py"}, args...)...)
 		out, err := cmd.CombinedOutput()
 		if (err == nil) != want {
 			t.Fatalf("command result %v: %s", err, out)
@@ -283,7 +283,7 @@ func TestWorkWindowOperatorControls(t *testing.T) {
 			w.mu.Unlock()
 			command := func(ok bool, action string, args ...string) {
 				t.Helper()
-				cmd := exec.Command("python3", append([]string{"-B", "../../scripts/qualification_window.py", action, dir, "--run-id", id}, args...)...)
+				cmd := exec.Command("python3", append([]string{"-B", "../../qualification/scripts/qualification_window.py", action, dir, "--run-id", id}, args...)...)
 				if out, err := cmd.CombinedOutput(); ok != (err == nil) {
 					t.Fatalf("%s %v: %s", action, err, out)
 				}
@@ -447,7 +447,7 @@ func TestWorkWindowOptionalLimits(t *testing.T) {
 	id := w.record.RunID
 	w.mu.Unlock()
 	for _, action := range []string{"status", "pause", "abort"} {
-		args := []string{"-B", "../../scripts/qualification_window.py", action, dir}
+		args := []string{"-B", "../../qualification/scripts/qualification_window.py", action, dir}
 		if action != "status" {
 			args = append(args, "--run-id", id)
 		}
@@ -487,7 +487,7 @@ func TestWorkWindowRaise(t *testing.T) {
 		id := w.record.RunID
 		w.mu.Unlock()
 		for _, approve := range []bool{false, true} {
-			args := []string{"-B", "../../scripts/qualification_window.py", "raise", dir, "--usd", "80"}
+			args := []string{"-B", "../../qualification/scripts/qualification_window.py", "raise", dir, "--usd", "80"}
 			if approve {
 				args = append(args, "--run-id", id, "--approve")
 			}

@@ -4,7 +4,7 @@ from pathlib import Path
 import tempfile
 import unittest
 
-from qualification_workspace import git, prepare
+from .qualification_workspace import git, prepare
 
 
 class WorkspaceTests(unittest.TestCase):
@@ -15,13 +15,32 @@ class WorkspaceTests(unittest.TestCase):
         self.source = self.root / "source with spaces"
         self.source.mkdir()
         git(self.source, "init", "--quiet")
-        self.manifest = Path("test/e2e/testdata/qualification/campaigns/vllm-0.36.0.json")
-        data = (Path(__file__).resolve().parents[1] / self.manifest).read_bytes()
+        self.manifest = Path("qualification/campaigns/vllm-0.36.0.json")
+        data = (Path(__file__).resolve().parents[2] / self.manifest).read_bytes()
         (self.source / self.manifest).parent.mkdir(parents=True)
         (self.source / self.manifest).write_bytes(data)
         git(self.source, "add", ".")
         git(self.source, "-c", "user.email=test@example.org", "-c", "user.name=Test",
             "commit", "--quiet", "--no-gpg-sign", "-m", "fixture")
+
+    def test_historical_manifest_and_conflict(self):
+        old = self.source / "test/e2e/testdata/qualification/campaigns" / self.manifest.name
+        old.parent.mkdir(parents=True)
+        current = self.source / self.manifest
+        current.rename(old)
+        def commit():
+            git(self.source, "add", ".")
+            git(self.source, "-c", "user.email=test@example.org", "-c", "user.name=Test",
+                "commit", "--quiet", "--no-gpg-sign", "-m", "move")
+        commit()
+        run = prepare(self.source, "isolated", "0.36.0", ["regression"])
+        original = old.read_bytes()
+        self.assertEqual((run / "manifest.json").read_bytes(), original)
+        current.write_bytes(original + b" ")
+        commit()
+        with self.assertRaisesRegex(ValueError, "conflicting"):
+            prepare(self.source, "isolated", "0.36.0", ["regression"])
+        self.assertEqual((run / "manifest.json").read_bytes(), original)
 
     def test_workspace(self):
         for mode, rows, report in (("campaign", ["general-g5", "general-g6"], "campaign.json"),

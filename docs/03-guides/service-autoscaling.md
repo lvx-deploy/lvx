@@ -36,7 +36,7 @@ keep fewer instances running.
 
 ## Validation and limitations
 
-[AWS tests](../../test/qualification/results/feature-coverage.md#operational-findings) observed
+[AWS tests](../../qualification/results/feature-coverage.md#operational-findings) observed
 scale-out and scale-in on T4 and A10G GPUs. The T4 test used a target of `0.5`. The A10G test used
 the default of `1.0` with one small model and limited workloads. These tests didn't establish an
 optimal target for either GPU.

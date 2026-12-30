@@ -11,7 +11,7 @@ The CLI [defaults to vLLM 0.34.0](#default-selection). The results do not establ
 configuration passes on a single release candidate.
 
 This is the maintainer results summary, updated **December 27, 2026**. For a short introduction to
-the tested models, see [tested deployments](../../../docs/05-references/tested-deployments.md).
+the tested models, see [tested deployments](../../docs/05-references/tested-deployments.md).
 
 ## What we tested
 
@@ -19,7 +19,7 @@ The November tests used `vllm@v0.34.0`, `x86_64`, one NVIDIA GPU per instance, a
 combined prompt and output limit**. The image-build worker and the service used the same instance
 type. The seven configurations below ran in Northern Virginia (`us-east-1`). Each model link points
 to the exact revision tested. The candidate column identifies the CLI commit that passed for that
-row. The [campaign manifest](../../e2e/testdata/qualification/campaigns/vllm-0.34.0.json) was
+row. The [campaign manifest](../campaigns/vllm-0.34.0.json) was
 prepared later and may differ from the original test inputs.
 
 | Model                                                                                                                                  | Instance      | GPU  | Weight precision | Test date  | Candidate  |
@@ -91,7 +91,7 @@ provide a controlled ranking of model performance.
 ## Build fixes
 
 On December 22, 2026, we compared the November results with the
-[embedded catalog](../../../internal/catalog/inference-configs.yaml). Both fixes below used BF16,
+[embedded catalog](../../internal/catalog/inference-configs.yaml). Both fixes below used BF16,
 text-only serving, 8,192 tokens and vLLM 0.34.0 at
 `sha256:20fdb089454afbb324efa4110a2c025ff7b27cc1a086e07aa580b18df8ad1ce1`. This was an offline
 review.
@@ -112,7 +112,7 @@ review.
 
 The November 29 **Qwen3.5 9B on `g5.xlarge`** build `5739413b` reached inference health. The
 two-instance overlap check failed and `738a7123` passed with temporary `AZRebalance` suspension. The
-[campaign](../../e2e/testdata/qualification/campaigns/vllm-0.34.0.json) specifies 128 sequences for
+[campaign](../campaigns/vllm-0.34.0.json) specifies 128 sequences for
 both 9B rows. Pass `--runtime-arg max-num-seqs=128` explicitly to reproduce `general-g5`. The
 evidence does not show the default scheduler failing on G5.
 
@@ -209,7 +209,7 @@ The standalone macOS ARM64 CLI deployed Qwen2.5 0.5B Instruct with vLLM 0.34.0 o
 
 LVX Deploy [v0.1.0](https://github.com/lvx-deploy/lvx/releases/tag/v0.1.0) shipped from
 `570421f` on December 27, 2026. This rerun covered the first deployment and teardown of the
-[quick start](../../../docs/05-references/tested-deployments.md#quick-start). It did not repeat
+[quick start](../../docs/05-references/tested-deployments.md#quick-start). It did not repeat
 the November benchmarks, scaling, recovery or other model configurations. The runtime default
 and support scope are unchanged.
 

@@ -25,7 +25,7 @@ Tested the CLI source at
 [`8b65479`](https://github.com/lvx-deploy/lvx/commit/8b654792d37e90f5fe2a86187aad3a0fa362e1a7) with
 local documentation edits. The
 [candidate preparation command](../runbook.md#prepare-a-candidate-locally) copied the
-[0.34.0 campaign](../../e2e/testdata/qualification/campaigns/vllm-0.34.0.json), changing only the
+[0.34.0 campaign](../campaigns/vllm-0.34.0.json), changing only the
 campaign ID, runtime tag and digest. A second preparation reproduced the draft byte for byte.
 
 - Image `docker.io/vllm/vllm-openai:v0.36.0` at
@@ -47,7 +47,7 @@ catalog recognized the text-only integrations for 0.34.0 only.
 | `gemma`                                        | FAIL                  | PASS                 | Check Gemma 4 template, parser and L40S memory use.                                                                            |
 
 In a disposable copy, adding exact 0.36.0 counterparts of the three
-[model rules](../../../internal/catalog/inference-configs.yaml) resolved all six mismatches. The
+[model rules](../../internal/catalog/inference-configs.yaml) resolved all six mismatches. The
 diagnostic preserved the default, earlier rules, build fixes and campaign assertions. Copies of the
 Qwen command and deployment guard tests exercised 0.36.0 explicitly. The build, vet and offline
 suite passed both on the documentation branch and in the diagnostic copy. Mock responses covered
@@ -57,7 +57,7 @@ chat, streaming, reasoning, media rejection and usage privacy. No test ran the v
 
 The initial recommendation was **Investigate** because six rows failed. Candidate
 `1cb0381c090c28be5c09cc924ea27277b78fbd49` added the exact rules and tracked the
-[unchanged draft](../../e2e/testdata/qualification/campaigns/vllm-0.36.0.json). On that clean
+[unchanged draft](../campaigns/vllm-0.36.0.json). On that clean
 revision, build, vet and the full offline suite passed. All eight rows passed on each runtime,
 including the generated container arguments and pinned image reference. Tests also checked that the
 CLI warns on 0.36.0, unknown versions stay blocked for these architectures, and a simulated stream
@@ -75,7 +75,7 @@ Neither offline binary was deployed. The live run used the separate build below.
 **December 27, 2026 · PASS.** All 15 steps passed on the first run in `us-east-1`. Candidate
 `da253c50c398748b0b1849ff955523cc98ec03fc` adds only the offline findings to `1cb0381`. The clean
 build, vet, offline suite and strict AWS preflight passed. The harness verified the
-[tracked campaign](../../e2e/testdata/qualification/campaigns/vllm-0.36.0.json) against the same
+[tracked campaign](../campaigns/vllm-0.36.0.json) against the same
 manifest and runtime digests recorded above.
 
 - CLI SHA-256 was `434fd1e6db43a31bf3a7828edd5d52bc0e916e3358c782d0f7c2f0c676af1eac`.
@@ -175,7 +175,7 @@ The private log review found no flagged credentials or inference payloads.
 ### Ohio G5 and G6 pilot
 
 **December 27, 2026 · G5 PASS, G6 BLOCKED.** Candidate `d48a7fb1c3f4468c37ad844e0ee1a3e71bb92204`
-used the same tracked [manifest](../../e2e/testdata/qualification/campaigns/vllm-0.36.0.json), vLLM
+used the same tracked [manifest](../campaigns/vllm-0.36.0.json), vLLM
 0.36.0 digest, Qwen3.5-9B revision, 8,192-token context and 128 sequences as the Virginia retry. The
 [T4 regression](#aws-t4-regression) covers lifecycle checks on its original revision. Maintainer
 review and runtime promotion remain **PENDING**.
@@ -273,7 +273,7 @@ This confirmed cleanup only. The G6 service remains untested on this revision.
 
 **December 28, 2026 · PASS.** Candidate `d0e01a2a46bfd9e69d8b58a209a6391053555a1c` passed all 12
 checks for `general-g6`. The frozen build, vet and offline suite passed. This run used the
-[tracked manifest](../../e2e/testdata/qualification/campaigns/vllm-0.36.0.json) and the same vLLM
+[tracked manifest](../campaigns/vllm-0.36.0.json) and the same vLLM
 0.36.0 digest and Qwen3.5-9B revision as the [Ohio pilot](#ohio-g5-and-g6-pilot). Both build and
 service used `g6.2xlarge`. The service used BF16, an 8,192-token context and 128 sequences. The
 [T4 regression](#aws-t4-regression) covers worker recovery on its original revision. Maintainer
@@ -359,7 +359,7 @@ and ended before the 256-token limit. These results cover one instance only.
 
 **Overlap FAIL.** After 3m 42s, the runner rejected the second-instance checkpoint. LVX Deploy had
 included the expected `auth_manifest` reconciliation alongside the service update in its
-[deployment scope](../../../internal/deploy/deployment_timer.go). The checkpoint guard allowed only
+[deployment scope](../../internal/deploy/deployment_timer.go). The checkpoint guard allowed only
 the service. Both instances had launched, but the runner did not establish second-instance
 readiness, inference at two instances, scale-down or restoration of `AZRebalance`. The row reset
 failed after 6s because deployment was still in progress. The row took 56m 12s. **Ministral service
@@ -426,7 +426,7 @@ revision.
 - CLI SHA-256 was `86608a9fd94c13f7323508a22600ba516c5b713f79c511a2316ff3acd6ad0051`.
 - Linux AMD64 `lvx-auth` SHA-256 was
   `bc4d385f870cdf91e5988027f0f88263ff522f17a18eaa8893ef69b9b5a6b5b4`.
-- The [0.36.0 manifest](../../e2e/testdata/qualification/campaigns/vllm-0.36.0.json) retained
+- The [0.36.0 manifest](../campaigns/vllm-0.36.0.json) retained
   SHA-256 `0062245b117ec4e292696a5c35b6e694ba893ea1ce895ea300b8f2f9a94b4d11`, the
   [Ohio model revisions](#ohio-qwen-4b-and-ministral) and vLLM `v0.36.0` digest
   `sha256:690e6f539ad5745f0637f6eb0aff180733778e80c3a15fbed66952b131456aa2`.
@@ -490,7 +490,7 @@ private scan flagged no credentials or inference payloads.
 
 **December 29, 2026 UTC · BLOCKED.** Candidate
 `5972ec47669b5fde052ff2be3fe99ada7a56e131` selected `large,gemma,llama` with automatic scheduling.
-The [manifest](../../e2e/testdata/qualification/campaigns/vllm-0.36.0.json) and runtime digest
+The [manifest](../campaigns/vllm-0.36.0.json) and runtime digest
 matched the [previous Virginia run](#northern-virginia-qwen-4b-and-ministral). Earlier passes
 remain on their original revisions. The production code and model pins were unchanged.
 

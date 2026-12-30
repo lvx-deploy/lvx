@@ -6,7 +6,7 @@ import sys
 import unittest
 from unittest.mock import patch
 
-import qualification_waf_probe as probe
+from . import qualification_waf_probe as probe
 
 
 class WAFProbeTests(unittest.TestCase):

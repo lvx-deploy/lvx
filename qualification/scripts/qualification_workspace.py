@@ -26,6 +26,17 @@ def private_directory(path):
         raise ValueError(f"Expected a private directory owned by the current user at {path}")
 
 
+def frozen_manifest(source, commit, runtime):
+    paths = [Path(root) / (runtime + ".json") for root in
+             ("qualification/campaigns", "test/e2e/testdata/qualification/campaigns")]
+    tracked = git(source, "ls-tree", "-r", "--name-only", commit, "--", *map(str, paths)).splitlines()
+    copies = [(path, subprocess.check_output(["git", "-C", source, "show", f"{commit}:{path}"]))
+              for path in paths if str(path) in tracked]
+    if not copies or len({data for _, data in copies}) != 1:
+        raise ValueError("Missing or conflicting frozen campaign manifests")
+    return copies[0]
+
+
 def prepare(source, mode, version, rows):
     if not re.fullmatch(r"[0-9]+\.[0-9]+\.[0-9]+", version):
         raise ValueError("Use a numeric vLLM version such as 0.36.0")
@@ -38,8 +49,7 @@ def prepare(source, mode, version, rows):
         raise ValueError("Freeze a clean checkout before preparing a workspace")
     commit = git(source, "rev-parse", "HEAD")
     runtime = f"vllm-{version}"
-    manifest = Path("test/e2e/testdata/qualification/campaigns") / f"{runtime}.json"
-    data = subprocess.check_output(["git", "-C", str(source), "show", f"{commit}:{manifest}"])
+    manifest, data = frozen_manifest(source, commit, runtime)
     campaign = json.loads(data)
     if campaign["runtime_type"] != "vllm" or campaign["runtime_version"] != "v" + version:
         raise ValueError("Manifest does not match the requested runtime")
@@ -83,7 +93,7 @@ def main():
     parser.add_argument("rows", help="Ordered row IDs separated by commas")
     args = parser.parse_args()
     try:
-        run = prepare(Path(__file__).resolve().parents[1], args.mode, args.version, args.rows.split(","))
+        run = prepare(Path(__file__).resolve().parents[2], args.mode, args.version, args.rows.split(","))
     except (OSError, ValueError, KeyError, subprocess.CalledProcessError) as exc:
         parser.error(str(exc))
     print(f"Prepared {run}\nProject directory {run / 'project'}\nEvidence {run / 'evidence'}",

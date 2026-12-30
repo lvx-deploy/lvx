@@ -349,7 +349,7 @@ func TestCampaignBenchmarkInterruptedPoll(t *testing.T) {
 	})
 	g := workloadGenerator{scope: scope, runner: runner, account: "123456789012"}
 	measure := func() error {
-		_, err := g.measure(t.Context(), instance, "../../scripts/qualification_workload_measure.py", "http://example.invalid", "model", "arn:aws:secretsmanager:us-east-2:123456789012:secret:"+defaults.ProjectKeySecretName(scope.ProjectID, "key-test1234"), "", spec, c)
+		_, err := g.measure(t.Context(), instance, "../../qualification/scripts/qualification_workload_measure.py", "http://example.invalid", "model", "arn:aws:secretsmanager:us-east-2:123456789012:secret:"+defaults.ProjectKeySecretName(scope.ProjectID, "key-test1234"), "", spec, c)
 		return err
 	}
 	if err := measure(); !errors.Is(err, errActiveExpired) {

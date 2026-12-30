@@ -4,7 +4,7 @@ from pathlib import Path
 import tempfile
 import unittest
 
-import qualification_queue as queue
+from . import qualification_queue as queue
 
 
 class QueueTests(unittest.TestCase):
@@ -18,8 +18,8 @@ class QueueTests(unittest.TestCase):
         self.assertEqual(queue.estimate_compute({"row": usage}, {"g6.2xlarge": 100, "c6i.large": 20}), 205)
 
     def test_december_queue(self):
-        source = Path(__file__).resolve().parents[1]
-        data = (source / "test/e2e/testdata/qualification/campaigns/vllm-0.36.0.json").read_bytes()
+        source = Path(__file__).resolve().parents[2]
+        data = (source / "qualification/campaigns/vllm-0.36.0.json").read_bytes()
         digest = hashlib.sha256(data).hexdigest()
         self.assertEqual(digest, "0062245b117ec4e292696a5c35b6e694ba893ea1ce895ea300b8f2f9a94b4d11")
         manifest = json.loads(data)
@@ -52,8 +52,8 @@ class QueueTests(unittest.TestCase):
             self.assertEqual(report["campaign"], ["large", "gemma", "llama"])
 
     def test_review(self):
-        source = Path(__file__).resolve().parents[1]
-        data = (source / "test/e2e/testdata/qualification/campaigns/vllm-0.36.0.json").read_bytes()
+        source = Path(__file__).resolve().parents[2]
+        data = (source / "qualification/campaigns/vllm-0.36.0.json").read_bytes()
         manifest = json.loads(data)
         row = next(r for r in manifest["rows"] if r["id"] == "compact")
         digest = hashlib.sha256(data).hexdigest()

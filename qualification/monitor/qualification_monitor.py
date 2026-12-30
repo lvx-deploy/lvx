@@ -12,10 +12,11 @@ import stat
 import sys
 import time
 
-from qualification_queue import read_private, required_steps
-from qualification_window import estimate, read_record, utc
+sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
+from qualification.scripts.qualification_queue import read_private, required_steps
+from qualification.scripts.qualification_window import estimate, read_record, utc
 
-ROOT = Path(__file__).resolve().parents[2] / "qualification-evidence"
+ROOT = Path(__file__).resolve().parents[3] / "qualification-evidence"
 REFRESH = 5
 STALE = 30
 ERRORS = (OSError, ValueError, TypeError, KeyError, AttributeError, OverflowError, IndexError)

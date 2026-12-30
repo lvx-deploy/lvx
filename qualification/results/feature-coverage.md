@@ -3,7 +3,7 @@
 These checks ran on different candidates and configurations from October through December 2026. Only
 the two October 30 baseline passes have maintainer approval. Assess changes since each tested
 candidate before reusing a result. See [vLLM 0.34.0 results](vllm-0.34.0.md) for workload
-measurements and [supported inference](../../../docs/03-guides/supported-inference.md) for current
+measurements and [supported inference](../../docs/03-guides/supported-inference.md) for current
 support.
 
 ## Operational findings
@@ -27,7 +27,7 @@ support.
 | HTTPS                           | LVX Deploy waited for certificate validation and endpoint DNS separately. TLS and authenticated API checks passed, redeploy made no changes, and teardown removed the expected DNS records.       | The November 19 replay used a public resolver to bypass a cached negative DNS response while preserving the hostname and SNI.                              |
 | Cutover and rollback            | All 165 streaming requests succeeded during cutover and rollback.                                                                                                                                 | The November 19 replay followed [routing and rollback failures](#failures-and-corrections).                                                                |
 | Teardown recovery               | The first deploy started service deletion without waiting. The second resumed deletion and the third completed cleanup.                                                                           | November 19 checks included pre- and post-deploy audits and direct verification that temporary roles, assignments, credentials, and DNS records were gone. |
-| Scaling policies                | LVX Deploy applied fixed and elastic capacity bounds and created, updated, and removed scaling policies.                                                                                          | Tests included a retired latency policy. See [current autoscaling behavior](../../../docs/03-guides/service-autoscaling.md).                               |
+| Scaling policies                | LVX Deploy applied fixed and elastic capacity bounds and created, updated, and removed scaling policies.                                                                                          | Tests included a retired latency policy. See [current autoscaling behavior](../../docs/03-guides/service-autoscaling.md).                               |
 | Autoscaling                     | At target 0.5, the T4 fleet scaled out and back in with 1,500 successful streams. At target 1.0, the A10G fleet handled 900 successful requests.                                                  | Targets were test inputs. A later run recorded an endpoint outage during instance replacement.                                                             |
 | Fleet telemetry                 | One T4 instance published metrics and a temporary sidecar collected metrics from two. The fleet recovered above minimum capacity after workload changes, missing metrics, and collector loss.     | Insufficient capacity blocked two earlier launches.                                                                                                        |
 | WAF controls                    | LVX Deploy enabled, updated, and disabled WAF. Managed rules blocked requests. The rate rule allowed 113 requests before the first HTTP 403. A request succeeded 324 seconds into the test.       | The December 17 rate test used an approximate limit of 100 requests per five minutes. CloudWatch attributed the blocks to `lvx-rate-limit`.                |
@@ -208,7 +208,7 @@ support.
 `c407e08c602f1b0d17b9e8017c004b721431d833f85ce39ce4a586e55aad4527`. All selected
 `Qwen/Qwen2.5-0.5B-Instruct` revision `7ae557604adf67be50417f59c2c2f167def9a775` and vLLM 0.34.0
 digest `sha256:20fdb089454afbb324efa4110a2c025ff7b27cc1a086e07aa580b18df8ad1ce1`. The tests used the
-pins from the [vLLM campaign](../../e2e/testdata/qualification/campaigns/vllm-0.34.0.json) (SHA-256
+pins from the [vLLM campaign](../campaigns/vllm-0.34.0.json) (SHA-256
 `69b398b445dba42552471be92a958be1b6eaed6ee8df3617126ddef7704110bb`). Each run allowed four hours of
 work and two hours for cleanup with $10 reserved for cleanup. Detached local watchdogs supervised
 the first two runs after macOS denied workspace access to the scheduled job. The replay ran under

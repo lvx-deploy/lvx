@@ -7,7 +7,7 @@ runbook covers execution; [results](README.md) record outcomes. Ordinary tests s
 
 ### Enable GitHub notifications
 
-The [watcher](../../.github/workflows/vllm-releases.yml) runs on the default branch at 16:23 UTC
+The [watcher](../.github/workflows/vllm-releases.yml) runs on the default branch at 16:23 UTC
 daily. It skips the job until you configure a recipient. Enable GitHub Actions and Issues, then open
 **Settings → Secrets and variables → Actions → Variables**. Create the repository variable
 `LVX_VLLM_MAINTAINER` with one GitHub login or `org/team` slug, without the leading `@`. Remove it
@@ -17,7 +17,7 @@ to pause the watcher. For email, enable **Participating** emails in
 Under **Actions → Watch vLLM releases → Run workflow**, choose the default branch. Leave **Create
 missing release issues** unchecked to preview the issue text. Scheduled checks publish automatically
 once configured. The first check includes all stable releases newer than the
-[catalog default](../../internal/catalog/runtimes.yaml), including patches.
+[catalog default](../internal/catalog/runtimes.yaml), including patches.
 
 For each release with a resolvable container digest, the workflow opens one issue and mentions the
 recipient. It uses the built-in GitHub token and anonymous Docker Hub access. It skips drafts,
@@ -27,7 +27,7 @@ again. The watcher has no AWS or AI step.
 
 ### Prepare a candidate locally
 
-Use the Go version listed in [`go.mod`](../../go.mod) or newer and an authenticated GitHub CLI
+Use the Go version listed in [`go.mod`](../go.mod) or newer and an authenticated GitHub CLI
 (`gh`). Replace `0.36.0` with the version from the issue. You can run the commands yourself or use a
 coding agent with access to the checkout.
 
@@ -39,7 +39,7 @@ Follow .agents/skills/qualify-vllm/SKILL.md for vLLM 0.36.0.
 Review compatibility, prepare the candidate, and run offline checks. Stop before AWS.
 ```
 
-The [shared skill](../../.agents/skills/qualify-vllm/SKILL.md) contains the review instructions. In
+The [shared skill](../.agents/skills/qualify-vllm/SKILL.md) contains the review instructions. In
 Codex, the shortcut is `$qualify-vllm 0.36.0`. [Gemini CLI](https://geminicli.com/docs/cli/skills/)
 and [Cursor's editor](https://cursor.com/docs/context/skills) can discover `.agents/skills/`.
 [Claude Code](https://code.claude.com/docs/en/skills) looks in `.claude/skills/` for project skills.
@@ -52,7 +52,7 @@ investigating. Reuse its exact inputs when testing fixes. Track the reviewed man
 candidate before live work.
 
 **For manual preparation**, run these commands from the repository root. The first reads GitHub and
-Docker Hub and creates a draft under [campaigns](../e2e/testdata/qualification/campaigns/). It
+Docker Hub and creates a draft under [campaigns](campaigns/). It
 copies the default campaign's rows and dependency pins, sets a new campaign ID, version and digest,
 and refuses to overwrite an existing file. The second checks all vLLM campaigns offline.
 
@@ -68,10 +68,10 @@ check uses synthetic metadata. A mismatch identifies an integration to review be
 A match alone says nothing about whether the container starts on the target GPU.
 
 Preserve existing pins and unknown-version safeguards. Run the
-[offline checks](../../CONTRIBUTING.md#working-locally) with live AWS disabled. Record which
+[offline checks](../CONTRIBUTING.md#working-locally) with live AWS disabled. Record which
 revision and campaigns each check covered. Classify the result with the
-[release assessment](../../MAINTAINING.md#decide-whether-to-run-live-tests) and draft the
-[issue update](../../MAINTAINING.md#make-each-decision-visible). Record failures even when
+[release assessment](../MAINTAINING.md#decide-whether-to-run-live-tests) and draft the
+[issue update](../MAINTAINING.md#make-each-decision-visible). Record failures even when
 deferring. For an approved live row, set `LVX_E2E_AWS_WORKLOAD_MANIFEST` to the reviewed tracked
 filename, such as `vllm-0.36.0.json`. Keep the default unchanged pending separate promotion
 approval.
@@ -89,9 +89,9 @@ directory below `.lvx-deploy/live/` in its frozen checkout. Choose a
 [qualification mode](policy.md#qualification-modes) before preparing the plan.
 
 - **Isolated row.** Prepare only the pending pinned image and credentials expected by
-  [the isolated scenario](../e2e/workload_matrix_aws_test.go). It owns provisioning and teardown.
+  [the isolated scenario](../test/e2e/workload_matrix_aws_test.go). It owns provisioning and teardown.
   For `regression`, include the pinned
-  [Qwen2.5 7B CPU staging fixture](../e2e/workload_failure_helpers_test.go) in the approval
+  [Qwen2.5 7B CPU staging fixture](../test/e2e/workload_failure_helpers_test.go) in the approval
   alongside the 0.5B serving model. The staging test interrupts a CPU worker and retries the
   download.
 - **Shared campaign.** Prepare credentials only. Follow the
@@ -107,18 +107,18 @@ requires an explicit `--runtime-arg max-num-seqs=128` to reproduce the reviewed 
 ## Find a qualification project
 
 From the clean CLI checkout, prepare one private workspace per attempt with the
-[workspace script](../../scripts/qualification_workspace.py). This local step freezes the current
+[workspace script](scripts/qualification_workspace.py). This local step freezes the current
 commit and reserves an empty project directory. It makes no AWS calls and grants no approval. Choose
 one example. Replace the version and ordered row IDs with the reviewed selection.
 
 ```bash
 # Shared campaign
-RUN=$(python3 scripts/qualification_workspace.py campaign 0.36.0 general-g5,general-g6)
+RUN=$(python3 qualification/scripts/qualification_workspace.py campaign 0.36.0 general-g5,general-g6)
 ```
 
 ```bash
 # Isolated row
-RUN=$(python3 scripts/qualification_workspace.py isolated 0.36.0 regression)
+RUN=$(python3 qualification/scripts/qualification_workspace.py isolated 0.36.0 regression)
 ```
 
 Open the printed folder under
@@ -209,7 +209,7 @@ completion mode, run the local check in the prepared environment.
 
 ```bash
 unset LVX_E2E_AWS_WORKLOAD_APPROVED_MINUTES LVX_E2E_AWS_WORKLOAD_DEADLINE_UTC
-python3 scripts/qualification_window.py check
+python3 qualification/scripts/qualification_window.py check
 ```
 
 **Optional spending ceiling.** Set a positive whole-dollar ceiling or explicitly approve
@@ -246,7 +246,7 @@ Neither check can detect two matching but incorrect inputs.
 From the active CLI checkout, open a second terminal after the runner starts its work window.
 
 ```bash
-python3 -B scripts/qualification_monitor.py
+python3 -B qualification/monitor/qualification_monitor.py
 ```
 
 The monitor finds the active workspace under `../qualification-evidence/` and refreshes every
@@ -256,13 +256,13 @@ workspace. The monitor reads its newest work window and merges events from earli
 
 ```bash
 # Watch a specific workspace.
-python3 -B scripts/qualification_monitor.py "$RUN"
+python3 -B qualification/monitor/qualification_monitor.py "$RUN"
 
 # Print the most recent snapshot, including a finished run.
-python3 -B scripts/qualification_monitor.py --latest --once
+python3 -B qualification/monitor/qualification_monitor.py --latest --once
 
 # Print the merged campaign and service history in UTC.
-python3 -B scripts/qualification_monitor.py "$RUN" --events
+python3 -B qualification/monitor/qualification_monitor.py "$RUN" --events
 ```
 
 The monitor reads private local records. It makes no AWS calls and sends no commands. When piped,
@@ -299,7 +299,7 @@ working. Never start a second runner against it.
 ```bash
 cd "$RUN/candidate" || exit 1
 WINDOW="$RUN/evidence" # Use the printed continuation directory after resume.
-python3 scripts/qualification_window.py status "$WINDOW"
+python3 qualification/scripts/qualification_window.py status "$WINDOW"
 ```
 
 **Abort and tear down.** On an explicit abort request, cancel active work and start the runner's
@@ -308,7 +308,7 @@ through cleanup. Confirm the teardown result and [direct inventory](#cleanup-and
 accepted request alone cannot prove absence. Report any failure and recover the original project.
 
 ```bash
-python3 scripts/qualification_window.py abort "$WINDOW" --run-id "$RUN_ID"
+python3 qualification/scripts/qualification_window.py abort "$WINDOW" --run-id "$RUN_ID"
 ```
 
 **Pause a shared campaign.** Get [separate approval](#pause-or-resume-a-shared-campaign) for
@@ -318,7 +318,7 @@ setup, shared staging, a verified capacity rejection or a completed image batch.
 testing it finishes the current row and reset. Work remains subject to the original limits.
 
 ```bash
-python3 scripts/qualification_window.py pause "$WINDOW" --run-id "$RUN_ID" --approve-idle-charges
+python3 qualification/scripts/qualification_window.py pause "$WINDOW" --run-id "$RUN_ID" --approve-idle-charges
 ```
 
 Wait for a verified `Pause` in `$RUN/campaign.json`. A queued request alone cannot authorize resume.
@@ -337,9 +337,9 @@ before submitting it. The original prices, start and cleanup reserve stay fixed.
 this moves the estimated spending cutoff. An explicit deadline needs a separate extension.
 
 ```bash
-python3 scripts/qualification_window.py raise "$WINDOW" --usd "$NEW_TOTAL"
-python3 scripts/qualification_window.py raise "$WINDOW" --usd "$NEW_TOTAL" --approve --run-id "$RUN_ID"
-python3 scripts/qualification_window.py status "$WINDOW"
+python3 qualification/scripts/qualification_window.py raise "$WINDOW" --usd "$NEW_TOTAL"
+python3 qualification/scripts/qualification_window.py raise "$WINDOW" --usd "$NEW_TOTAL" --approve --run-id "$RUN_ID"
+python3 qualification/scripts/qualification_window.py status "$WINDOW"
 ```
 
 A finite cutoff remains in force until the runner confirms the change. A reminder in the verbose
@@ -357,8 +357,8 @@ original deadline applies until the runner accepts an extension.
 ```bash
 cd "$RUN/candidate" || exit 1
 WINDOW="$RUN/evidence" # Use the printed continuation directory after resume.
-python3 scripts/qualification_window.py status "$WINDOW"
-python3 scripts/qualification_window.py extend "$WINDOW" --until "$UNTIL"
+python3 qualification/scripts/qualification_window.py status "$WINDOW"
+python3 qualification/scripts/qualification_window.py extend "$WINDOW" --until "$UNTIL"
 ```
 
 3. Set `RUN_ID` to the ID from `status`. From the same machine and operator account, submit the
@@ -366,9 +366,9 @@ python3 scripts/qualification_window.py extend "$WINDOW" --until "$UNTIL"
    interrupted, check the recorded deadline before retrying.
 
 ```bash
-python3 scripts/qualification_window.py extend "$WINDOW" --until "$UNTIL" \
+python3 qualification/scripts/qualification_window.py extend "$WINDOW" --until "$UNTIL" \
   --approve --run-id "$RUN_ID"
-python3 scripts/qualification_window.py status "$WINDOW"
+python3 qualification/scripts/qualification_window.py status "$WINDOW"
 ```
 
 `Latest` is the maximum possible deadline under the current spending choice, the 24-hour explicit
@@ -386,8 +386,8 @@ files to change a deadline.
 ## Configure and preflight
 
 Use a private run sheet, not copied historical account values. The
-[preflight loader](../e2e/live_aws_preflight.go) and
-[workload loader](../e2e/workload_matrix_helpers_test.go) validate the current contract. Set:
+[preflight loader](../test/e2e/live_aws_preflight.go) and
+[workload loader](../test/e2e/workload_matrix_helpers_test.go) validate the current contract. Set:
 
 | Variables                                                                                           | Meaning                                                                           |
 | --------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------- |
@@ -401,7 +401,7 @@ Use a private run sheet, not copied historical account values. The
 
 For **isolated** workload execution also set `LVX_E2E_AWS_RUN_WORKLOAD_MATRIX=1` and
 `LVX_E2E_AWS_WORKLOAD_ROW`. `LVX_E2E_AWS_WORKLOAD_MANIFEST` selects a tracked filename under
-[campaigns](../e2e/testdata/qualification/campaigns/), defaulting to `vllm-0.34.0.json`; it is not
+[campaigns](campaigns/), defaulting to `vllm-0.34.0.json`; it is not
 an arbitrary path. Optional `LVX_E2E_AWS_WORKLOAD_REVISION` and
 `LVX_E2E_AWS_WORKLOAD_RUNTIME_DIGEST` are assertions and must match that manifest. Record its actual
 SHA-256.
@@ -442,7 +442,7 @@ approval. Never change the zone count of a retained project.
 For an isolated row, run these commands from the frozen source after preparing the project.
 
 ```bash
-python3 scripts/qualification-env.py --dockerhub -- go test ./test/e2e \
+python3 qualification/scripts/qualification-env.py --dockerhub -- go test ./test/e2e \
   -run '^TestLiveAWSScenarioPreflight$' -count=1 -v -timeout 5m
 ```
 
@@ -451,27 +451,27 @@ CLI preflight, exact identity, clean source, plan/state and resource checks. The
 scenario with the [outer timeout](#confirm-the-work-window) set for the approved budget.
 
 ```bash
-python3 scripts/qualification-env.py --dockerhub -- go test ./test/e2e \
+python3 qualification/scripts/qualification-env.py --dockerhub -- go test ./test/e2e \
   -run '^TestWorkloadMatrixAWS$' -count=1 -v -timeout "$QUALIFICATION_TEST_TIMEOUT" 2>&1 |
   tee -a "$RUN/logs/runner.log"
 ```
 
 Do not run these commands without all required authorization and settings. For feature checks,
-review the [scenario source](../e2e/) for its exact opt-in gate and starting plan. Each of these
+review the [scenario source](../test/e2e/) for its exact opt-in gate and starting plan. Each of these
 scenarios owns a disposable project through teardown and inventory.
 
 | Scenario                                                      | Additional gate                         | Required starting point                                                                                       |
 | ------------------------------------------------------------- | --------------------------------------- | ------------------------------------------------------------------------------------------------------------- |
-| [Concurrent images](../e2e/concurrent_images_aws_test.go)     | `LVX_E2E_AWS_RUN_CONCURRENT_IMAGES=1`   | Two pending pinned image builds, two-GPU ceiling, Docker Hub token                                            |
-| [Concurrent services](../e2e/concurrent_services_aws_test.go) | `LVX_E2E_AWS_RUN_CONCURRENT_SERVICES=1` | One READY image, settled edge, two pending service/endpoint/key branches with distinct paths, two-GPU ceiling |
-| [Model diversity](../e2e/model_diversity_aws_test.go)         | `LVX_E2E_AWS_RUN_MODEL_DIVERSITY=1`     | One pending pinned TinyLlama image, edge disabled, one-GPU ceiling, Docker Hub token                          |
+| [Concurrent images](../test/e2e/concurrent_images_aws_test.go)     | `LVX_E2E_AWS_RUN_CONCURRENT_IMAGES=1`   | Two pending pinned image builds, two-GPU ceiling, Docker Hub token                                            |
+| [Concurrent services](../test/e2e/concurrent_services_aws_test.go) | `LVX_E2E_AWS_RUN_CONCURRENT_SERVICES=1` | One READY image, settled edge, two pending service/endpoint/key branches with distinct paths, two-GPU ceiling |
+| [Model diversity](../test/e2e/model_diversity_aws_test.go)         | `LVX_E2E_AWS_RUN_MODEL_DIVERSITY=1`     | One pending pinned TinyLlama image, edge disabled, one-GPU ceiling, Docker Hub token                          |
 
 ### Review the qualification queue
 
 Run this in the active source checkout before preparing a new project.
 
 ```bash
-python3 scripts/qualification_queue.py 0.36.0
+python3 qualification/scripts/qualification_queue.py 0.36.0
 ```
 
 The read-only command reconstructs the queue from private evidence across attempts and
@@ -493,7 +493,7 @@ cleanup. Keep the conservative peak estimate for enforcing a finite ceiling.
 
 ### Shared compatibility campaign
 
-Use [TestWorkloadCampaignAWS](../e2e/workload_campaign_aws_test.go) for one approved group of
+Use [TestWorkloadCampaignAWS](../test/e2e/workload_campaign_aws_test.go) for one approved group of
 representative rows. The isolated lifecycle regression owns the disruptive checks listed in
 [qualification modes](policy.md#qualification-modes). Record the regression revision and decision on
 any earlier evidence before counting the campaign toward promotion.
@@ -504,7 +504,7 @@ any earlier evidence before counting the campaign toward promotion.
 2. Price the **whole campaign**. Include bootstrap, network uptime between rows, retained weights
    and caches, CPU staging, simultaneous GPU workers, retained AMIs and snapshots, two-instance
    overlap, temporary load generators, retries and cleanup. Approve the build concurrency and the
-   [CPU staging worker](../../docs/03-guides/staging-and-image-build.md#choose-a-staging-worker)
+   [CPU staging worker](../docs/03-guides/staging-and-image-build.md#choose-a-staging-worker)
    when two workers need the same new checkpoint. Check both Standard and G/VT quotas. Use one set
    of the workload budget variables above. Record the spending choice and
    [confirm the work window](#confirm-the-work-window). Start the clock immediately before
@@ -540,7 +540,7 @@ After approval, set the [outer timeout](#confirm-the-work-window) for the approv
 `--huggingface` after `--dockerhub` for gated access.
 
 ```bash
-python3 scripts/qualification-env.py --dockerhub -- go test ./test/e2e \
+python3 qualification/scripts/qualification-env.py --dockerhub -- go test ./test/e2e \
   -run '^TestWorkloadCampaignAWS$' -count=1 -v -timeout "$QUALIFICATION_TEST_TIMEOUT" 2>&1 |
   tee -a "$RUN/logs/runner.log"
 ```
@@ -635,7 +635,7 @@ newly approved project. Never adopt an abandoned project.
 
 When a check fails, a run stops or a continuation is refused, report the first failure and the
 project's current disposition separately. The runner records evidence and controls cleanup. The
-[qualification skill](../../.agents/skills/qualify-vllm/SKILL.md) reviews that evidence and
+[qualification skill](../.agents/skills/qualify-vllm/SKILL.md) reviews that evidence and
 recommends the next action. For a planned pause after successful builds, report readiness, costs and
 available actions.
 
@@ -930,12 +930,12 @@ For unattended recovery on macOS, keep the frozen checkout in `candidate/`, alon
 Compile the test binary with `go test -c -o ../recovery.test ./test/e2e`. The sheet records the
 candidate SHA and absolute directory, runner, eight work hours, SHA-256 lines for the three binaries
 and campaign, and the project and workload settings checked by
-[the supervisor](../../scripts/qualification_recovery.py). Omit secrets, clocks and live gates. Set
+[the supervisor](scripts/qualification_recovery.py). Omit secrets, clocks and live gates. Set
 the approved region in the sheet for both deployment and cleanup. This scenario permits `us-east-1`,
 `us-east-2`, or `us-west-2`. The qualification locator still supplies the operator profile and token
 source.
 
-From the frozen checkout, run `python3 -B scripts/qualification_recovery.py ../run-sheet.json check`
+From the frozen checkout, run `python3 -B qualification/scripts/qualification_recovery.py ../run-sheet.json check`
 offline. After approval for this exact candidate, deployment and scoped teardown, replace `check`
 with `run --approve <full-candidate-sha>`. The supervisor waits for a separate `launchd` watchdog
 with `caffeinate` before starting the one-shot test. Use `status` to read the last events. Preserve
@@ -958,7 +958,7 @@ approved limit is reached or a safety check fails, stop new work and begin scope
 When a failed image later builds, compare the failed and passing candidates in the runtime summary.
 Record model and runtime pins, instance type, context, failure, settings changed, and the outcome of
 each retry. Keep unsuccessful experiments and changes to the test harness in the summary. Add an
-[inference fix](../../internal/catalog/inference-configs.yaml) only when the evidence identifies the
+[inference fix](../internal/catalog/inference-configs.yaml) only when the evidence identifies the
 change that resolved startup. Key it to the failed build. Record a successful hardware change as a
 suggestion, and check the scope against the campaign with `TestQualificationBuildFixes`.
 
@@ -991,16 +991,16 @@ latency/errors/rejections/throughput with the preceding-minute concurrency metri
 bounded scale-out/in and replacement or telemetry loss. Missing/stale/incomplete fleet observations
 must create a gap, not a false zero or partial average. Track target membership and cold-start
 delay; do not infer an optimal target from one row. See
-[operator guidance](../../docs/03-guides/service-autoscaling.md) and
-[scaling tests](../e2e/service_scaling_aws_test.go) for current behavior.
+[operator guidance](../docs/03-guides/service-autoscaling.md) and
+[scaling tests](../test/e2e/service_scaling_aws_test.go) for current behavior.
 
 ### WAF chat body probes
 
 After authorized preflight, use one fixed-capacity authenticated service on its own managed ALB. Set
 `LVX_WAF_TEST_ENDPOINT` to the ALB origin, `LVX_WAF_TEST_MODEL` to the served model, and
 `LVX_WAF_TEST_KEY` to the test key in a private process environment. Keep the key out of commands
-and transcripts. Run `python3 scripts/qualification_waf_probe.py <phase>` after each
-[policy deployment](../../docs/03-guides/aws-waf-edge.md) has propagated. Use `strict` for the
+and transcripts. Run `python3 qualification/scripts/qualification_waf_probe.py <phase>` after each
+[policy deployment](../docs/03-guides/aws-waf-edge.md) has propagated. Use `strict` for the
 baseline, `count` after switching to count, and `rollback` after restoring strict.
 
 In strict mode, require 8,191 bytes to succeed and 8,193 bytes to be blocked. Record the 8,192-byte
