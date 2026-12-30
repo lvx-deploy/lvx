@@ -55,6 +55,26 @@ def inventory(aws, project, destination):
         f"StackSummaries[?StackStatus!='DELETE_COMPLETE' && StackName=='lvx-{project}-bootstrap'].StackStatus"]
     queries["tags"] = ["resourcegroupstaggingapi", "get-resources", "--tag-filters", "Key=" + tag,
                        "--query", "ResourceTagMappingList[].ResourceARN"]
+    # Query exact observed IDs as well. A tag can disappear before a
+    # worker or its disk is gone. Restrict values to EC2 ID syntax.
+    patterns = {"instances": ("i", "instance-id"), "volumes": ("vol", "volume-id"),
+                "images": ("ami", "image-id"), "snapshots": ("snap", "snapshot-id"),
+                "vpcs": ("vpc", "vpc-id"), "nat-gateways": ("nat", "nat-gateway-id"),
+                "addresses": ("eipalloc", "allocation-id")}
+    snapshots = list((destination.parent / "evidence").rglob("lvx-state.yaml"))
+    observed = set()
+    for snapshot in snapshots:
+        if snapshot.is_symlink() or not snapshot.is_file():
+            raise ValueError("Unsafe state capture")
+        observed.update(re.findall(r"\b(?:i|vol|ami|snap|vpc|nat|eipalloc)-[a-f0-9]{8,17}\b", snapshot.read_text()))
+    for name, (prefix, field) in patterns.items():
+        ids = sorted(item for item in observed if item.startswith(prefix + "-"))
+        if ids:
+            # Base AMIs can belong to a different owner. Retain the
+            # caller-owned filter for AMIs and snapshots.
+            query = list(queries[name])
+            query[query.index("Name=tag:" + tag)] = "Name=" + field + ",Values=" + ",".join(ids)
+            queries["observed-" + name] = query
     counts = {}
     for name, args in queries.items():
         try:

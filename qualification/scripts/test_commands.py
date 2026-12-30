@@ -30,6 +30,8 @@ class Fake(live.Operations):
         if args[0] == "pricing":
             return dict(PriceList=[json.dumps(dict(terms=dict(OnDemand=dict(a=dict(
                 priceDimensions=dict(hour=dict(unit="Hrs", pricePerUnit=dict(USD="1"))))))))])
+        if args[:2] == ("ec2", "describe-instances") and "Reservations[].Instances[].InstanceType" in args:
+            return []
         if args[0] == "service-quotas":
             return dict(Quota=dict(Value=0 if self.fault == "quota" else 32))
         return ["conflict"] if self.fault == "inventory" else []
@@ -134,6 +136,11 @@ class CommandTests(unittest.TestCase):
         self.call(self.args + ["--approve", token])
         self.assertEqual(Fake.calls.count("campaign"), 1)
         self.assertEqual(len(list(self.run_dir.glob("*.zip"))), 1)
+        def queue():
+            return commands.review((self.run_dir / "manifest.json").read_bytes(), self.run_dir.parent.parent)
+        self.assertEqual(set(queue()["passed"]), set(ROWS))
+        next(self.run_dir.glob("*.zip")).write_bytes(b"corrupt")
+        self.assertFalse(queue()["passed"])
         self.assertIn("Independent inventory clean", self.call(["status", "--attempt", self.run_dir.name]))
         self.call(self.args + ["--approve", token], 1)
         self.assertEqual(Fake.calls.count("campaign"), 1)
@@ -172,6 +179,8 @@ class CommandTests(unittest.TestCase):
         Fake.fault = "inventory"
         self.call(self.args + ["--approve", self.call(self.args).split()[-1]], 1)
         self.assertNotIn("Independent inventory clean", self.call(["status", "--attempt", self.run_dir.name]))
+        self.assertFalse(commands.review((self.run_dir / "manifest.json").read_bytes(),
+                                         self.run_dir.parent.parent)["passed"])
 
     def test_unsafe_archive(self):
         (self.run_dir / "evidence/log").symlink_to(self.run_dir / "manifest.json")

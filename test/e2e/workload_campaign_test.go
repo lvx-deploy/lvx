@@ -209,7 +209,7 @@ func (a campaignActions) buildNext(ctx context.Context, rows []workloadMatrixSpe
 		if err != nil {
 			return 0, err
 		}
-		if count < 1 || count > min(2, len(rows)) || (a.owner != nil && count > a.owner.concurrency) {
+		if count < 1 || count > min(2, len(rows)) || (a.owner != nil && count > a.owner.workerLimit()) {
 			return 0, fmt.Errorf("invalid approved batch size")
 		}
 	}
@@ -230,11 +230,22 @@ func (a campaignActions) buildNext(ctx context.Context, rows []workloadMatrixSpe
 
 // A shared failure or an uncertain reset stops the batch. An isolated
 // assertion failure stays failed even if later workloads succeed.
+type campaignOwner interface {
+	workerLimit() int
+	canHoldActive() bool
+	checkHold(*campaignPause) error
+	startCleanup() error
+	networkReady()
+	bindCheckpoint(func(*campaignPause) error)
+	bindBackground(func(string, time.Time) error)
+	selectRow(int, *workloadMatrixSpec, bool)
+}
+
 type campaignActions struct {
 	admit             func(context.Context, []workloadMatrixSpec) (int, error)
 	pipeline          bool
 	pauseCapacity     bool
-	owner             *sharedWorkloadProject
+	owner             campaignOwner
 	previous          *campaignResult
 	snapshot          func(string) (*campaignPause, error)
 	deferVerification bool
@@ -255,7 +266,7 @@ func executeCampaign(ctx context.Context, commit string, specs []workloadMatrixS
 	}
 	result := campaignResult{Pipeline: a.pipeline, Commit: commit, ManifestSHA256: specs[0].ManifestSHA256, Setup: "NOT RUN", Builds: "NOT RUN", Teardown: "NOT RUN"}
 	if a.owner != nil {
-		result.BuildConcurrency = a.owner.concurrency
+		result.BuildConcurrency = a.owner.workerLimit()
 	}
 	for _, s := range specs {
 		result.Rows = append(result.Rows, workloadResult{ID: s.Row.ID, Name: s.Row.ID, Status: "NOT RUN"})
@@ -330,22 +341,8 @@ func executeCampaign(ctx context.Context, commit string, specs []workloadMatrixS
 		cleanup, stop := context.WithDeadline(context.Background(), end)
 		defer stop()
 		result.Teardown = "IN PROGRESS"
-		if a.owner != nil && a.owner.repo != nil {
-			c := a.owner
-			cp := c.change
-			if cp == nil || cp.Reason != saveCleanup {
-				var e error
-				cp, e = c.newChange(saveCleanup, "cleanup requested")
-				if e != nil {
-					err = errors.Join(err, e)
-					cp = nil
-				}
-			}
-			if cp != nil {
-				err = errors.Join(err, c.recordChange(cp, cp.Change.Phase))
-			} else {
-				c.change = nil
-			}
+		if a.owner != nil {
+			err = errors.Join(err, a.owner.startCleanup())
 		}
 		err = errors.Join(err, a.save(result))
 		start := time.Now()
@@ -361,7 +358,7 @@ func executeCampaign(ctx context.Context, commit string, specs []workloadMatrixS
 		err = errors.Join(err, teardownErr, a.save(result))
 	}()
 	if a.owner != nil {
-		a.owner.publish = func(point *campaignPause) error {
+		a.owner.bindCheckpoint(func(point *campaignPause) error {
 			if err != nil && point != nil && point.Reason != saveCleanup {
 				// An isolated failed assertion must remain visible and cannot
 				// be promoted to a resumable prefix by later successful work.
@@ -372,14 +369,14 @@ func executeCampaign(ctx context.Context, commit string, specs []workloadMatrixS
 				point.Budget, point.Served = budget.current(), served
 				check := result
 				check.Pause = point
-				check.BuildConcurrency = a.owner.concurrency
+				check.BuildConcurrency = a.owner.workerLimit()
 				if e := validatePauseHistory(check, specs); e != nil {
 					return e
 				}
 			}
 			result.Savepoint = point
 			return a.save(result)
-		}
+		})
 	}
 	gate := func() error { return errors.Join(work.Err(), budget.check(time.Now())) }
 	if a.cleanupOnly {
@@ -400,7 +397,7 @@ func executeCampaign(ctx context.Context, commit string, specs []workloadMatrixS
 		setupErr := a.setup(setupCtx)
 		stopSetup()
 		result.SetupMS = time.Since(start).Milliseconds()
-		if errors.Is(setupErr, errActiveExpired) && a.owner != nil && a.owner.holdActive && ssoPause && result.Savepoint != nil && result.Savepoint.Reason == saveSetup && gate() == nil {
+		if errors.Is(setupErr, errActiveExpired) && a.owner != nil && a.owner.canHoldActive() && ssoPause && result.Savepoint != nil && result.Savepoint.Reason == saveSetup && gate() == nil {
 			if e := budget.sealWindow(); e != nil {
 				return errors.Join(setupErr, e)
 			}
@@ -487,7 +484,7 @@ func executeCampaign(ctx context.Context, commit string, specs []workloadMatrixS
 	}
 	if setupNeeded {
 		if a.owner != nil {
-			a.owner.change = nil
+			a.owner.networkReady()
 		}
 		if e := snapshot(saveNetwork); e != nil {
 			return e
@@ -552,22 +549,14 @@ func executeCampaign(ctx context.Context, commit string, specs []workloadMatrixS
 	}
 	holdActive := func(cause error) error {
 		cp := result.Savepoint
-		if a.owner == nil || !a.owner.holdActive || !ssoPause || cp == nil || (cp.Active == nil && (cp.Change == nil || cp.Reason != saveRemoval)) || !errors.Is(cause, errActiveExpired) {
+		if a.owner == nil || !a.owner.canHoldActive() || !ssoPause || cp == nil || (cp.Active == nil && (cp.Change == nil || cp.Reason != saveRemoval)) || !errors.Is(cause, errActiveExpired) {
 			return cause
 		}
 		if e := gate(); e != nil {
 			return errors.Join(cause, e)
 		}
-		if cp.Change != nil {
-			p, s, e := a.owner.read()
-			if e != nil || cp.Binding != activeDigest(cp.Change) || a.owner.checkChange(cp, p, s) != nil {
-				return errors.Join(cause, fmt.Errorf("row deletion scope changed"))
-			}
-		} else {
-			binding, e := a.owner.boundFiles(a.owner.campaignDir, cp.Active)
-			if e != nil || binding != cp.Binding {
-				return errors.Join(cause, fmt.Errorf("active checkpoint changed"))
-			}
+		if e := a.owner.checkHold(cp); e != nil {
+			return errors.Join(cause, e)
 		}
 		if e := budget.sealWindow(); e != nil {
 			return errors.Join(cause, e)
@@ -581,7 +570,7 @@ func executeCampaign(ctx context.Context, commit string, specs []workloadMatrixS
 	// Only the owner mutates the project. While the endpoint is stable the
 	// next worker can run detached, with its receipt bound to the service.
 	if a.owner != nil {
-		a.owner.reportBuild = func(status string, started time.Time) error {
+		a.owner.bindBackground(func(status string, started time.Time) error {
 			if built >= len(specs) {
 				return fmt.Errorf("no queued build")
 			}
@@ -611,7 +600,7 @@ func executeCampaign(ctx context.Context, commit string, specs []workloadMatrixS
 				}
 			}
 			return a.save(result)
-		}
+		})
 	}
 	for op, scheduleErr := range qual.Steps(len(specs), served, a.pipeline, func() int { return built }) {
 		if scheduleErr != nil {
@@ -619,8 +608,7 @@ func executeCampaign(ctx context.Context, commit string, specs []workloadMatrixS
 		}
 		i := op.Row
 		if a.owner != nil {
-			a.owner.served = i
-			a.owner.next = nil
+			a.owner.selectRow(i, nil, err != nil)
 		}
 		// In automatic mode consume the ready queue before requesting
 		// another cold batch. A detached build can refill it during a row.
@@ -687,8 +675,8 @@ func executeCampaign(ctx context.Context, commit string, specs []workloadMatrixS
 			result.Builds = "PASS"
 		} else if a.pipeline {
 			result.Builds = "IN PROGRESS"
-			if a.owner != nil && a.owner.concurrency == 2 && err == nil {
-				a.owner.next = &specs[built]
+			if a.owner != nil && a.owner.workerLimit() == 2 && err == nil {
+				a.owner.selectRow(i, &specs[built], false)
 			}
 		}
 		s := specs[i]
@@ -734,9 +722,6 @@ func executeCampaign(ctx context.Context, commit string, specs []workloadMatrixS
 			return errors.Join(err, e)
 		}
 		start := time.Now()
-		if a.owner != nil {
-			a.owner.disableActive = err != nil
-		}
 		status, rowErr := a.row(work, s)
 		result.Rows[i].ElapsedMS = time.Since(start).Milliseconds()
 		if errors.Is(rowErr, errActiveExpired) && err == nil {

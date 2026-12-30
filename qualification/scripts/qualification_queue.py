@@ -95,6 +95,32 @@ def estimate_compute(usage, rates):
     return (total + 3599999) // 3600000
 
 
+def supervised_disposition(path, campaign):
+    run = path.parent.parent
+    if not campaign.get("RunnerHash") and not (run / "identity.json").exists():
+        return True  # Historical harness evidence retains its original contract.
+    try:
+        receipt = read_private(run / "verified.json")
+        identity = read_private(run / "identity.json")
+        invocation = receipt["invocation"]
+        if not re.fullmatch("[a-f0-9]{32}", invocation):
+            return False
+        archive = run / ("evidence-" + invocation + ".zip")
+        info = archive.lstat()
+        if not stat.S_ISREG(info.st_mode) or info.st_uid != os.getuid() or info.st_mode & 0o077:
+            return False
+        digest = hashlib.sha256()
+        with archive.open("rb") as f:
+            for chunk in iter(lambda: f.read(1024 * 1024), b""):
+                digest.update(chunk)
+        return (receipt["campaign"] == hashlib.sha256(path.read_bytes()).hexdigest()
+                and receipt["identity"] == hashlib.sha256((run / "identity.json").read_bytes()).hexdigest()
+                and campaign["RunnerHash"] == identity["binaries"]["workload.test"]
+                and campaign["RunnerCommit"] == identity["runner"] and receipt["archive"] == digest.hexdigest())
+    except (OSError, KeyError, ValueError, TypeError):
+        return False
+
+
 def review(data, root, retest=()):
     manifest = json.loads(data)
     digest = hashlib.sha256(data).hexdigest()
@@ -114,7 +140,7 @@ def review(data, root, retest=()):
         if campaign is not None:
             if campaign.get("ManifestSHA256") != digest:
                 continue
-            if campaign.get("Teardown") != "PASS":
+            if campaign.get("Teardown") != "PASS" or not supervised_disposition(path, campaign):
                 attention.update(v["ID"] for v in campaign["Rows"] if v["ID"] in rows)
                 continue
             paths = list(directory.glob("*/results.json")) + list(directory.glob("continuation-*/*/results.json"))

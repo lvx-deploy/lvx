@@ -533,3 +533,47 @@ func recordDisposition(dir, phase string, err error) error {
 	}
 	return recoveryEvent(dir, phase, status)
 }
+
+func (c *sharedWorkloadProject) workerLimit() int    { return c.concurrency }
+func (c *sharedWorkloadProject) canHoldActive() bool { return c.holdActive }
+func (c *sharedWorkloadProject) networkReady()       { c.change = nil }
+func (c *sharedWorkloadProject) bindCheckpoint(publish func(*campaignPause) error) {
+	c.publish = publish
+}
+func (c *sharedWorkloadProject) bindBackground(report func(string, time.Time) error) {
+	c.reportBuild = report
+}
+func (c *sharedWorkloadProject) selectRow(row int, next *workloadMatrixSpec, failed bool) {
+	c.served, c.next, c.disableActive = row, next, failed
+}
+
+func (c *sharedWorkloadProject) startCleanup() error {
+	if c.repo == nil {
+		return nil
+	}
+	cp := c.change
+	if cp == nil || cp.Reason != saveCleanup {
+		var err error
+		cp, err = c.newChange(saveCleanup, "cleanup requested")
+		if err != nil {
+			c.change = nil
+			return err
+		}
+	}
+	return c.recordChange(cp, cp.Change.Phase)
+}
+
+func (c *sharedWorkloadProject) checkHold(cp *campaignPause) error {
+	if cp.Change != nil {
+		p, s, e := c.read()
+		if e != nil || cp.Binding != activeDigest(cp.Change) || c.checkChange(cp, p, s) != nil {
+			return fmt.Errorf("row deletion scope changed")
+		}
+	} else {
+		binding, e := c.boundFiles(c.campaignDir, cp.Active)
+		if e != nil || binding != cp.Binding {
+			return fmt.Errorf("active checkpoint changed")
+		}
+	}
+	return nil
+}

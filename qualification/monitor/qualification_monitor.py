@@ -227,7 +227,7 @@ def activity(data, now):
         yield f"Setup {campaign.get('Setup', 'pending')}  |  Images {campaign.get('Builds', 'pending')}  |  Teardown {teardown}"
     if campaign.get("Pause"):
         yield "Verified idle pause | ongoing charges"
-    elif stopped and point:
+    elif stopped and point and not data.get("current", {}).get("disposition", "").startswith("Independent inventory clean"):
         yield "Stopped at an unverified checkpoint | resources may still be billing"
     if point:
         phase = (point.get("Change") or {}).get("Phase", "")

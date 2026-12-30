@@ -79,20 +79,21 @@ def model_access(rows, token):
         def redirect_request(self, *args):
             return None
     for row in rows:
-        if not row["gated"]:
-            continue
+        headers = {"Authorization": "Bearer " + token} if row["gated"] else {}
         # The authenticated tree API checks the exact revision without
         # forwarding the token to a signed download redirect.
         url = "https://huggingface.co/api/models/" + row["model"] + "/tree/" + row["revision"]
-        req = urllib.request.Request(url, headers={"Authorization": "Bearer " + token})
+        req = urllib.request.Request(url, headers=headers)
         with urllib.request.build_opener(NoRedirect).open(req, timeout=30) as stream:
-            if not any(f["path"] == "config.json" for f in json.load(stream)):
-                raise ValueError("Gated model revision not accessible")
-        url = "https://huggingface.co/" + row["model"] + "/resolve/" + row["revision"] + "/config.json"
-        req = urllib.request.Request(url, method="HEAD", headers={"Authorization": "Bearer " + token})
+            paths = [entry["path"] for entry in json.load(stream)]
+            weights = [key for key in paths if re.fullmatch(r"[A-Za-z0-9._-]+\.safetensors", key)]
+            if "config.json" not in paths or not weights:
+                raise ValueError("Pinned model revision or weights not accessible")
+        url = "https://huggingface.co/" + row["model"] + "/resolve/" + row["revision"] + "/" + weights[0]
+        req = urllib.request.Request(url, method="HEAD", headers=headers)
         try:
             with urllib.request.build_opener(NoRedirect).open(req, timeout=30) as response:
-                if response.status != 200:
+                if response.status != 200 or response.headers.get("X-Repo-Commit") != row["revision"]:
                     raise ValueError("Gated model check failed")
         except urllib.error.HTTPError as exc:
             if exc.code not in (302, 307) or exc.headers.get("X-Repo-Commit") != row["revision"]:
@@ -108,7 +109,7 @@ class Operations:
     def call(self, cmd, cwd, extra=None, timeout=300):
         result = subprocess.run(cmd, cwd=cwd, env={**self.env, **(extra or {})},
                                 stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
-                                timeout=timeout)
+                                timeout=timeout, start_new_session=timeout is None)
         if result.returncode:
             raise RuntimeError("Private command failed")
         return result.stdout.decode(errors="replace")
@@ -177,6 +178,19 @@ def preflight(ops, attempt, rows, config):
             raise ValueError("Insufficient applied G/VT quota")
         if s["action"] == "run":
             ops.test("usage")
+            standard = ops.aws("service-quotas", "get-service-quota", "--service-code", "ec2",
+                               "--quota-code", "L-1216C47A")["Quota"]["Value"]
+            active = ops.aws("ec2", "describe-instances", "--filters",
+                             "Name=instance-state-name,Values=pending,running", "--query",
+                             "Reservations[].Instances[].InstanceType")
+            # Count all non-G/VT instances conservatively against Standard.
+            used = 0
+            for typ in set(active):
+                if not typ.startswith(("g", "vt")):
+                    record = ops.aws("ec2", "describe-instance-types", "--instance-types", typ)
+                    used += active.count(typ) * record["InstanceTypes"][0]["VCpuInfo"]["DefaultVCpus"]
+            if standard < used + 2:
+                raise ValueError("No verified Standard CPU headroom for the load generator")
     with attempt.phase("zone offerings"):
         ops.test("offerings")
     with attempt.phase("runtime digest"):
@@ -221,6 +235,9 @@ def finalize(ops, attempt, pid, identity, passed):
     if passed and s["action"] != "cleanup":
         with attempt.phase("verify required results"):
             verify_results(run, identity, s["rows"])
+            atomic(run / "verified.json", dict(campaign=sha(run / "evidence/campaign.json"),
+                   identity=sha(run / "identity.json"), invocation=invocation,
+                   archive=sha(run / ("evidence-" + invocation + ".zip"))))
 
 
 def execute(run, attempt, scope, factory=Operations):
@@ -296,6 +313,11 @@ def bootstrap(ops, attempt, env, config, rows):
             ops.cli("credentials", "add", "huggingface", tokens=True)
 
 
+def shell_identity(project):
+    return [sha(project / name) if (project / name).exists() else None
+            for name in ("lvx-plan.yaml", "lvx-state.yaml")]
+
+
 def campaign(ops, attempt, pid, identity, fresh, report):
     s, run, env = ops.scope, ops.run, ops.env
     prior = read_private(report) if report.exists() else {}
@@ -305,13 +327,14 @@ def campaign(ops, attempt, pid, identity, fresh, report):
             cleanup_bootstrap(ops, attempt, pid)
     else:
         if fresh:
+            before = shell_identity(ops.project)
             (run / "handoff").touch(exist_ok=False, mode=0o600)
         try:
             with attempt.phase("campaign preflight and execution", owner="runner", controls="status | work-window controls"):
                 check(env)
                 # Terminal interrupts must not kill a detached deployment.
                 # Use the work-window abort request to drive ordered cleanup.
-                previous = signal.signal(signal.SIGINT, signal.SIG_IGN)
+                previous = signal.signal(signal.SIGINT, lambda *_: print("Use qualify abort with the active run ID.", flush=True))
                 try:
                     ops.test("campaign")
                 finally:
@@ -321,6 +344,11 @@ def campaign(ops, attempt, pid, identity, fresh, report):
             ops.log("campaign test failed or stopped")
             passed = False
     result = read_private(report) if report.exists() else {}
+    if fresh and not report.exists() and not any((run / "evidence").iterdir()):
+        # No handoff evidence permits automatic deletion only if the
+        # project is still the exact shell seen before invoking the adapter.
+        if before == shell_identity(ops.project):
+            cleanup_bootstrap(ops, attempt, pid)
     if result.get("Pause") or result.get("Savepoint"):
         idle = bool(result.get("Pause"))
         point = result.get("Pause") or result["Savepoint"]
