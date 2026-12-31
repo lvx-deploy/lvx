@@ -11,7 +11,7 @@ from unittest.mock import patch
 
 from qualification.scripts import commands, live
 from qualification.scripts.freeze import freeze, BINARIES
-from qualification.scripts.inventory import archive
+from qualification.scripts.inventory import archive, verify_residual_tags
 from qualification.scripts.lifecycle import atomic
 from qualification.scripts.qualification_queue import read_private, required_steps
 from qualification.scripts.qualification_workspace import git
@@ -34,6 +34,16 @@ class Fake(live.Operations):
             return []
         if args[0] == "service-quotas":
             return dict(Quota=dict(Value=0 if self.fault == "quota" else 32))
+        if self.fault in ("stale", "running", "unavailable", "extra"):
+            if args[0] == "resourcegroupstaggingapi":
+                return ["arn:aws:ec2:us-east-1:111111111111:instance/i-12345678"]
+            if "Name=instance-id,Values=i-12345678" in args:
+                if self.fault == "unavailable":
+                    raise RuntimeError("access denied")
+                state = "running" if self.fault == "running" else "terminated"
+                return [{"id": "i-12345678", "state": state}]
+            if self.fault == "extra" and args[1] == "describe-volumes":
+                return ["vol-12345678"]
         return ["conflict"] if self.fault == "inventory" else []
 
     def cli(self, *args, **kwargs):
@@ -182,7 +192,68 @@ class CommandTests(unittest.TestCase):
         self.assertFalse(commands.review((self.run_dir / "manifest.json").read_bytes(),
                                          self.run_dir.parent.parent)["passed"])
 
+    def test_stale_tags_keep_original_count_and_archive_service_check(self):
+        Fake.fault = "stale"
+        self.call(self.args + ["--approve", self.call(self.args).split()[-1]])
+        inv = read_private(self.run_dir / "verified.json")["invocation"]
+        files = read_private(self.run_dir / f"evidence-{inv}.json")["files"]
+        self.assertEqual(read_private(self.run_dir / f"inventory-{inv}.json")["tags"], 1)
+        details = f"inventory-{inv}-tags.json"
+        self.assertIn(details, files)
+        self.assertEqual(read_private(self.run_dir / details)["instance-terminated"], 1)
+
+    def test_tagged_instance_still_running(self):
+        self.reject_inventory("running")
+
+    def test_cannot_recheck_tag(self):
+        self.reject_inventory("unavailable")
+
+    def test_stale_tags_cannot_override_live_volume(self):
+        self.reject_inventory("extra")
+
+    def reject_inventory(self, fault):
+        Fake.fault = fault
+        self.call(self.args + ["--approve", self.call(self.args).split()[-1]], 1)
+        self.assertFalse((self.run_dir / "verified.json").exists())
+
     def test_unsafe_archive(self):
         (self.run_dir / "evidence/log").symlink_to(self.run_dir / "manifest.json")
         with self.assertRaises(ValueError):
             archive(self.run_dir, "test", [])
+
+
+class ResidualTagTests(unittest.TestCase):
+    prefix = "arn:aws:ec2:us-east-1:111111111111:"
+
+    def check(self, arns, aws):
+        return verify_residual_tags(aws, arns, "111111111111", "us-east-1")
+
+    def test_exact_service_queries(self):
+        def aws(service, operation, *args):
+            self.assertEqual(service, "ec2")
+            if operation == "describe-nat-gateways":
+                self.assertIn("--filter", args)
+                self.assertIn("Name=nat-gateway-id,Values=nat-123456789abcdef01", args)
+                return [{"id": "nat-123456789abcdef01", "state": "deleted"}]
+            self.assertEqual(operation, "describe-snapshots")
+            self.assertIn("Name=snapshot-id,Values=snap-abcdef12", args)
+            self.assertIn("--owner-ids", args)
+            return []
+        self.assertEqual(self.check([self.prefix + "natgateway/nat-123456789abcdef01",
+                                     self.prefix + "snapshot/snap-abcdef12"], aws),
+                         {"natgateway-deleted": 1, "natgateway-absent": 0, "snapshot-absent": 1})
+
+    def test_reject_unverified_arns(self):
+        good = self.prefix + "instance/i-12345678"
+        for arn in (good.replace("us-east-1", "us-east-2"), good.replace("111", "222"),
+                    good + "?", self.prefix + "volume/vol-12345678", None):
+            with self.subTest(arn=arn), self.assertRaises(ValueError):
+                self.check([arn], lambda *a: self.fail("unexpected query"))
+
+    def test_reject_existing_or_uncertain_service_results(self):
+        for kind, response in (("snapshot/snap-12345678", [{"id": "snap-12345678", "state": "completed"}]),
+                               ("natgateway/nat-12345678", [{"id": "nat-12345678", "state": "deleting"}]),
+                               ("instance/i-12345678", [{"id": "i-87654321", "state": "terminated"}]),
+                               ("instance/i-12345678", None)):
+            with self.subTest(kind=kind), self.assertRaises(ValueError):
+                self.check([self.prefix + kind], lambda *a: response)

@@ -86,6 +86,29 @@ class MonitorTests(unittest.TestCase):
     def view(self):
         return monitor.render(monitor.read_run(self.run), self.now)
 
+    def test_isolated_diagnostic_counts_only_its_own_checks(self):
+        write(self.run / "workspace.json", dict(mode="isolated", rows=["a"]))
+        write(self.run / "binding.json", dict(diagnostic=True))
+        append(self.window, 10, "image build and resume", "PASS")
+        self.assertIn("DIAGNOSTIC 1/?", " ".join(self.view().split()))
+        checks = [dict(ID="build", Status="PASS"), dict(ID="cleanup", Status="PASS")]
+        write(self.window / "results.json", dict(diagnostic=True, results=checks))
+        self.assertIn("DIAGNOSTIC 2/2", " ".join(self.view().split()))
+        checks[0]["Status"] = "FAIL"
+        write(self.window / "results.json", dict(diagnostic=True, results=checks))
+        self.assertIn("DIAGNOSTIC 1/2", " ".join(self.view().split()))
+        write(self.run / "binding.json", {})
+        write(self.window / "results.json", dict(results=checks))
+        self.assertIn("INCOMPLETE 1/18", " ".join(self.view().split()))
+
+    def test_reset_preserves_checks_completed_before_recovery(self):
+        append(self.window / "a", 10, "two-instance overlap", "PASS")
+        self.campaign["Savepoint"] = dict(Reason="row removal", Change=dict(
+            Phase="reset planned", Row="a", Passed=[{}] * 11))
+        write(self.window / "campaign.json", self.campaign)
+        rows = [line.split() for line in self.view().splitlines() if line.startswith(("a ", "b "))]
+        self.assertEqual([(r[0], r[-1]) for r in rows], [("a", "11/12"), ("b", "0/12")])
+
     def test_overlapping_work_and_read_only_view(self):
         append(self.window / "a", 10, "regional workload measurement", "RUNNING")
         append(self.window, 5, "image build and resume b", "RUNNING")

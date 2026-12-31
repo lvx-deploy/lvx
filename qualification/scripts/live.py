@@ -212,7 +212,8 @@ def finalize(ops, attempt, pid, identity, passed):
     def check_absence():
         if ops.project_id() != pid or ops.aws("sts", "get-caller-identity")["Account"] != s["account"]:
             raise ValueError("Inventory scope changed")
-        inventory(ops.aws, pid, run / ("inventory-" + invocation + ".json"))
+        inventory(ops.aws, pid, run / ("inventory-" + invocation + ".json"),
+                  account=s["account"], region=s["region"])
     def check_cli():
         audit = ops.cli("project", "audit")
         discovery = ops.cli("aws", "purge", "--dry-run", "--project-id", pid, "--account-id", s["account"],

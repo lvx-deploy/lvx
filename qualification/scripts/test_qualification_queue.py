@@ -89,7 +89,7 @@ class QueueTests(unittest.TestCase):
                 save(path, dict(campaign, **change))
                 self.assertFalse(queue.review(data, root)["passed"])
             save(path, campaign)
-            for change in (dict(inference_recovery=True), dict(model_revision="0"*40),
+            for change in (dict(inference_recovery=True), dict(diagnostic=True), dict(model_revision="0"*40),
                            dict(results=record["results"][:-1]), dict(results=[])):
                 save(result, dict(record, **change))
                 self.assertFalse(queue.review(data, root)["passed"])

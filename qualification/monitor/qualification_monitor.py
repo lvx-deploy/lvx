@@ -155,12 +155,17 @@ def read_run(run):
     pulse = heartbeat(window, record)
     campaign = optional(root / "campaign.json") if shared else {}
     totals = {row: len(required_steps(specs[row], shared)) for row in rows}
+    # An isolated diagnostic uses the campaign for its pins, not its checklist.
+    diagnostic = not shared and optional(run / "binding.json").get("diagnostic") is True
     results = {}
     for row in rows:
         directory = window / row if shared else window
         if directory.exists():
             private_dir(directory)
-            results[row] = optional(directory / "results.json").get("results") or []
+            report = optional(directory / "results.json")
+            results[row] = report.get("results") or []
+            if not shared and (diagnostic or report.get("diagnostic") is True):
+                totals[row] = None
     return dict(window=window, version=manifest["runtime_version"], shared=shared, totals=totals,
                 record=record, pulse=pulse, campaign=campaign, results=results,
                 current=current, events=sorted(supervisor + history(root, rows, shared), key=lambda item: item[0]))
@@ -274,13 +279,20 @@ def activity(data, now):
     for row, total in data["totals"].items():
         results = data["results"].get(row) or []
         count = len(passed[row])
-        if active.get("Row") == row:
-            count = max(count, len(active.get("Passed") or []))
+        # Reset moves the saved passes from Active to Change. A continuation's
+        # own event stream only contains steps executed after recovery.
+        for checkpoint in (active, point.get("Change") or {}):
+            if checkpoint.get("Row") == row:
+                count = max(count, len(checkpoint.get("Passed") or []))
         if results:
             count = sum(s["Status"] == "PASS" for s in results)
         status = rows.get(row, "NOT RUN")
         if not data["shared"]:
-            if results:
+            if total is None:
+                # Show observed checks only. The supervisor owns the verdict.
+                status = "DIAGNOSTIC"
+                total = len(results) or "?"
+            elif results:
                 status = "PASS" if count == total else "INCOMPLETE"
             elif running or count:
                 status = "IN PROGRESS"

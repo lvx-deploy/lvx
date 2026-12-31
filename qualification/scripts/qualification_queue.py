@@ -32,7 +32,8 @@ def required_steps(row, shared):
 
 def complete(record, row, manifest, digest, campaign):
     shared = campaign is not None
-    if (record.get("inference_recovery") is not False or record.get("shared_project", False) is not shared
+    if (record.get("diagnostic", False) is not False or record.get("inference_recovery") is not False
+            or record.get("shared_project", False) is not shared
             or record.get("schema_version") != 1 or record.get("manifest_sha256") != digest
             or record.get("campaign_id") != manifest["campaign_id"]
             or record.get("runtime_digest") != manifest["runtime_digest"]

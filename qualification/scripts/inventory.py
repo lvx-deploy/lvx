@@ -38,7 +38,50 @@ REGIONAL = {
 }
 
 
-def inventory(aws, project, destination):
+# The tag index can still list deleted resources. Only accept a terminal
+# state or absence from the owning service for the exact regional ID.
+TAG_CHECKS = {
+    "instance": ("instances", "instance-id", r"i-[a-f0-9]{8}(?:[a-f0-9]{9})?", "terminated",
+                 "Reservations[].Instances[].{id:InstanceId,state:State.Name}"),
+    "natgateway": ("nat-gateways", "nat-gateway-id", r"nat-[a-f0-9]{8}(?:[a-f0-9]{9})?", "deleted",
+                   "NatGateways[].{id:NatGatewayId,state:State}"),
+    "snapshot": ("snapshots", "snapshot-id", r"snap-[a-f0-9]{8}(?:[a-f0-9]{9})?", None,
+                 "Snapshots[].{id:SnapshotId,state:State}"),
+}
+
+
+def verify_residual_tags(aws, arns, account, region):
+    prefix = f"arn:aws:ec2:{region}:{account}:"
+    groups = {}
+    for arn in arns:
+        if not isinstance(arn, str) or not arn.startswith(prefix):
+            raise ValueError("Unexpected residual tag scope")
+        kind, _, resource = arn[len(prefix):].partition("/")
+        if kind not in TAG_CHECKS or not re.fullmatch(TAG_CHECKS[kind][2], resource):
+            raise ValueError("Unverified residual resource")
+        groups.setdefault(kind, set()).add(resource)
+    counts = {}
+    for kind, ids in groups.items():
+        name, field, _, terminal, query = TAG_CHECKS[kind]
+        options = ["--owner-ids", "self"] if kind == "snapshot" else []
+        flag = "--filter" if kind == "natgateway" else "--filters"
+        found = aws("ec2", "describe-" + name, *options, flag,
+                    "Name=" + field + ",Values=" + ",".join(sorted(ids)), "--query", query)
+        if not isinstance(found, list):
+            raise ValueError("Missing service inventory")
+        seen = set()
+        for row in found:
+            if (not terminal or not isinstance(row, dict) or row.get("state") != terminal
+                    or not isinstance(row.get("id"), str) or row["id"] not in ids or row["id"] in seen):
+                raise ValueError("Live or unverifiable tagged resource")
+            seen.add(row["id"])
+        counts[kind + "-absent"] = len(ids - seen)
+        if terminal:
+            counts[kind + "-" + terminal] = len(seen)
+    return counts
+
+
+def inventory(aws, project, destination, *, account, region):
     if not re.fullmatch("prj-[a-zA-Z0-9]+", project):
         raise ValueError("Unsafe project scope")
     tag = "lvx-deploy:project_id,Values=" + project
@@ -76,15 +119,23 @@ def inventory(aws, project, destination):
             query[query.index("Name=tag:" + tag)] = "Name=" + field + ",Values=" + ",".join(ids)
             queries["observed-" + name] = query
     counts = {}
+    residual = None
     for name, args in queries.items():
         try:
             found = aws(*args)
+            if name == "tags":
+                residual = found
             counts[name] = len(found) if isinstance(found, list) else None
         except (OSError, ValueError, RuntimeError):
             counts[name] = None
+    # Keep the raw count in the archive even on a successful reconciliation.
+    # No tag result can override a failed or nonempty direct query.
     atomic(destination, counts)
-    if any(value != 0 for value in counts.values()):
+    if counts["tags"] is None or any(v != 0 for k, v in counts.items() if k != "tags"):
         raise ValueError("Inventory is nonempty or incomplete. Review private counts before further action")
+    if residual:
+        details = verify_residual_tags(aws, residual, account, region)
+        atomic(destination.with_name(destination.stem + "-tags.json"), details)
 
 
 def verify_results(run, identity, rows):
