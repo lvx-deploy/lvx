@@ -3,7 +3,7 @@ import asyncio
 import unittest
 from unittest import mock
 
-import qualification_workload_measure as measure
+from . import qualification_workload_measure as measure
 
 
 class FakeTokenizer:
@@ -45,6 +45,15 @@ class FakeSession:
 
 
 class MeasurementTests(unittest.IsolatedAsyncioTestCase):
+    async def test_selected_cell_preserves_sequence_and_traffic(self):
+        with mock.patch.dict("os.environ", {"OPENAI_API_KEY": "fixture"}), \
+                mock.patch.object(measure, "run_cell", new_callable=mock.AsyncMock) as run:
+            run.return_value = {"successes": 30}
+            result = await measure.run("http://example.invalid", "fixture", FakeTokenizer(), False, 3)
+            self.assertEqual(result, [{"successes": 30}])
+            run.assert_awaited_once()
+            self.assertEqual(run.await_args.args[4:], (4096, 1, 3000, False))
+
     def test_ministral_requires_mistral_tokenizer_backend(self):
         with self.assertRaises(ValueError):
             measure.validate_tokenizer_backend("mistral-common", FakeTokenizer())

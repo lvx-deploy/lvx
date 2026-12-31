@@ -30,8 +30,8 @@ Check these settings when setting up the repository or handing it over to anothe
   [reporting flow](SECURITY.md#report-a-vulnerability-privately).
 - **vLLM notifications.** Enable Actions and Issues. Set the repository variable
   `LVX_VLLM_MAINTAINER` to a GitHub login or `org/team` without `@`. Follow the
-  [notification setup](test/qualification/runbook.md#enable-github-notifications) to preview issues
-  and enable email. Update the variable when ownership changes or remove it to pause the watcher.
+  [notification setup](qualification/runbook.md#enable-github-notifications) to preview issues and
+  enable email. Update the variable when ownership changes or remove it to pause the watcher.
 
 ### Handle a security report
 
@@ -80,8 +80,7 @@ $qualify-vllm 0.36.0
 
 This invokes the [repository skill](.agents/skills/qualify-vllm/SKILL.md) for local review and
 candidate preparation. Live AWS tests require separate approval. For other coding agents or manual
-commands, see the
-[qualification runbook](test/qualification/runbook.md#prepare-a-candidate-locally).
+commands, see the [qualification runbook](qualification/runbook.md#prepare-a-candidate-locally).
 
 Whichever method you use, check the following before deciding on live tests.
 
@@ -104,8 +103,8 @@ spending on their own. Assess security fixes immediately and
 
 **What could break?** Compare the entire change since the default, including LVX Deploy changes.
 Check every model family offline. Use the
-[runtime promotion policy](test/qualification/policy.md#runtime-promotions) to map affected behavior
-to live tests. Record one recommendation.
+[runtime promotion policy](qualification/policy.md#runtime-promotions) to map affected behavior to
+live tests. Record one recommendation.
 
 | Recommendation     | When to use it                                                            | Next action                                                                             |
 | ------------------ | ------------------------------------------------------------------------- | --------------------------------------------------------------------------------------- |
@@ -122,8 +121,7 @@ starting that suite. A failed or blocked candidate can also be deferred if the r
 Use the release tracking issue for the dated assessment. Include the user impact, offline results,
 selected tests and reasons, cost estimate or missing inputs, and next action. Distinguish a proposal
 from the maintainer's decision. If no issue exists, check the
-[watcher setup](test/qualification/runbook.md#enable-github-notifications) and prepare the text
-locally.
+[watcher setup](qualification/runbook.md#enable-github-notifications) and prepare the text locally.
 
 Keep the [public release status](docs/03-guides/supported-inference.md#vllm-release-status) current
 when a review starts, a version is deferred or the default changes. Link the corresponding issue
@@ -135,24 +133,39 @@ the newer one blocks a supported workload.”
 ### Run AWS qualification
 
 **Live tests incur AWS charges.** Before any AWS work,
-[freeze the scope](test/qualification/runbook.md#freeze-the-scope) and obtain explicit authorization
-for the candidate, account, profile, region, resource limits, time, spending, and cleanup owner. A
+[freeze the scope](qualification/runbook.md#freeze-the-scope) and obtain explicit authorization for
+the candidate, account, profile, region, resource limits, time, spending, and cleanup owner. A
 tracking issue or previous run grants no authorization.
 
-1. Check the [credential locator](test/qualification/runbook.md#qualification-credentials). Keep
+Start new shared campaigns with the
+[maintainer command](qualification/runbook.md#run-a-supervised-campaign). Keep the release watcher
+separate from the local campaign monitor.
+
+1. Check the [credential locator](qualification/runbook.md#qualification-credentials). Keep
    credentials and project files private.
-2. Follow [configuration and preflight](test/qualification/runbook.md#configure-and-preflight).
-   Select the exact campaign filename and row. Use a fresh disposable project for each row.
-3. Run the [workload tests](test/e2e/workload_matrix_aws_test.go) for one model and instance
-   combination at a time. [Capture results](test/qualification/runbook.md#execute-and-capture) for
-   startup, authenticated inference, recovery, privacy, and teardown.
-4. [Verify cleanup](test/qualification/runbook.md#cleanup-and-disposition) before moving on.
-   Incomplete cleanup leaves the row open.
-5. Update the [qualification records](test/qualification/README.md) using the
-   [results template](test/qualification/result-template.md). Preserve failures, corrections, and
-   cleanup exceptions. Keep raw evidence outside the checkout.
+2. Follow [configuration and preflight](qualification/runbook.md#configure-and-preflight). Select
+   the exact manifest and [test mode](qualification/policy.md#qualification-modes). Run the
+   lifecycle regression in its own disposable project. For compatibility, approve a set of rows in
+   order, a spending policy and a fresh project for the
+   [shared campaign](qualification/runbook.md#shared-compatibility-campaign).
+3. Approve worker limits and any shared CPU staging. Use automatic scheduling within the GPU and
+   vCPU ceilings. Test one service at a time after the first batch verifies. A later build can run
+   during single-instance checks. Verify worker termination before scaling.
+   [Watch the run](qualification/runbook.md#watch-a-qualification) in a second terminal.
+   [Capture results](qualification/runbook.md#execute-and-capture) and timings for each batch and
+   row. Verify the shared network, model pins, runtime cache and exact remaining images after each
+   reset. Keep isolated runs available for reproduction.
+4. [Verify final cleanup](qualification/runbook.md#cleanup-and-disposition) for each project. A
+   failed prerequisite blocks the group. Record unattempted rows as `NOT RUN`. Unverified teardown
+   leaves the campaign open.
+5. Update the [qualification records](qualification/README.md) using the
+   [results template](qualification/result-template.md). Preserve failures, corrections, and cleanup
+   exceptions. Keep raw evidence outside the checkout.
 
 ### Decide whether to change the default
+
+[Review the completed qualification](qualification/runbook.md#review-a-completed-qualification).
+Check earlier revisions and inherited workarounds against what a new image will actually use.
 
 - **A required check failed, was blocked, or did not run.** Keep the current default. Record the
   gap, resolve outstanding cleanup, and decide whether to retry or defer. If deferring, explain what
@@ -165,8 +178,8 @@ tracking issue or previous run grants no authorization.
 
 A runtime upgrade can make new workloads possible. Each change to the
 [public support contract](docs/03-guides/supported-inference.md) requires its own review. Follow the
-[support expansion policy](test/qualification/policy.md#support-expansion) for a new workload,
-hardware class, runtime, or API route. Record the approved scope and evidence. Add only successful
+[support expansion policy](qualification/policy.md#support-expansion) for a new workload, hardware
+class, runtime, or API route. Record the approved scope and evidence. Add only successful
 combinations to [tested deployments](docs/05-references/tested-deployments.md) and keep website
 claims within that scope.
 

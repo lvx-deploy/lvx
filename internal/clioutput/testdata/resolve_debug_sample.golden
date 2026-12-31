@@ -8,16 +8,16 @@ Resolving model org/golden-model…
     "usedStorage": 99
   }
 
-Resolving runtime vllm@v0.34.0…
+Resolving runtime vllm@v0.36.0…
 
-  HEAD https://index.docker.io/v2/vllm/vllm-openai/manifests/v0.34.0
+  HEAD https://index.docker.io/v2/vllm/vllm-openai/manifests/v0.36.0
 
   digest: sha256:abc
 
-  GET https://hub.docker.com/v2/repositories/vllm/vllm-openai/tags/v0.34.0/
+  GET https://hub.docker.com/v2/repositories/vllm/vllm-openai/tags/v0.36.0/
 
   {
     "digest": "sha256:abc",
     "full_size": 100,
-    "name": "v0.34.0"
+    "name": "v0.36.0"
   }

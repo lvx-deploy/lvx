@@ -17,9 +17,10 @@ package deploy
 import (
 	"context"
 	"fmt"
-	"lvx-deploy/internal/deploy/deployment"
+	"reflect"
 	"time"
 
+	"lvx-deploy/internal/deploy/deployment"
 	"lvx-deploy/internal/types"
 	"lvx-deploy/internal/types/common"
 	"lvx-deploy/internal/types/state"
@@ -68,18 +69,16 @@ func (o *Orchestrator) deleteProjectShell(ctx context.Context) error {
 	}
 
 	o.applyProjectShellDeleteState(&sp)
-	o.clearFailedImplicitModelPlaceholders()
+	o.clearImplicitModelPlaceholders()
 	o.updatePlanAfterProjectShellDeleteSuccess()
 	o.renderer.OnProjectShellDeleteSuccess()
 	return nil
 }
 
-// Integrated image builds can seed a model state entry without a plan model.
-// If the worker never launched, the entry may remain ERROR after its image is
-// removed. Only clear that resource-free placeholder after the project shell,
-// including its storage, has actually been deleted. Keep explicit models and
-// any state that could still identify staging work or independently owned data.
-func (o *Orchestrator) clearFailedImplicitModelPlaceholders() {
+// Image builds seed model records before launching their workers. If the
+// first launch fails, its model can be ERROR while later models still say
+// STAGING. Only discard unowned placeholders after shell deletion succeeds.
+func (o *Orchestrator) clearImplicitModelPlaceholders() {
 	if o.StateProject == nil || o.Project == nil {
 		return
 	}
@@ -95,13 +94,26 @@ func (o *Orchestrator) clearFailedImplicitModelPlaceholders() {
 	}
 	kept := o.StateProject.Models[:0]
 	for _, model := range o.StateProject.Models {
-		staging := model.Staging
-		placeholder := model.ID != "" && !protected[model.ID] && model.Status == state.ModelStatusError && model.AWS == nil && staging.Status == "" && staging.TaskID == "" && staging.QueueURI == "" && staging.Destination == (common.StagingDestinationS3{})
-		if !placeholder {
+		if model.ID == "" || protected[model.ID] || model.AWS != nil || !implicitModelPlaceholder(model) {
 			kept = append(kept, model)
 		}
 	}
 	o.StateProject.Models = kept
+}
+
+func implicitModelPlaceholder(model state.Model) bool {
+	staging := model.Staging
+	switch model.Status {
+	case state.ModelStatusError:
+		return staging.Status == "" && staging.TaskID == "" && staging.QueueURI == "" && staging.Destination == (common.StagingDestinationS3{})
+	case state.ModelStatusStaging:
+		// A seed can have an update timestamp. Preserve any other staging
+		// evidence, including progress, task details or new fields added later.
+		staging.UpdatedAt = nil
+		return state.ComponentMetaEmpty(model.Meta) && reflect.ValueOf(staging).IsZero()
+	default:
+		return false
+	}
 }
 
 func (o *Orchestrator) applyProjectShellDeleteState(sp *state.Project) {

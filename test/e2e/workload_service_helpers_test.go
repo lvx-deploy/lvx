@@ -24,12 +24,22 @@ import (
 
 // runWorkloadServiceDeploy watches one already-reviewed service graph. The
 // scenario must establish project ownership, quota, budget and cleanup first.
-func runWorkloadServiceDeploy(ctx context.Context, h *TestHelper, repo *repository.ProjectRepository, runner liveProcessRunner, scope liveInventoryScope, scenario concurrentServicesScenario, exerciseDetach bool) (concurrentServiceIdentity, error) {
+func runWorkloadServiceDeploy(ctx context.Context, h *TestHelper, repo *repository.ProjectRepository, runner liveProcessRunner, scope liveInventoryScope, scenario concurrentServicesScenario, exerciseDetach bool, shared *sharedWorkloadProject, point *campaignActive) (concurrentServiceIdentity, error) {
 	if len(scenario.Services) != 1 {
 		return concurrentServiceIdentity{}, fmt.Errorf("workload requires exactly one service")
 	}
 	var detached *concurrentServiceIdentity
-	if exerciseDetach {
+	if shared != nil && shared.active != nil {
+		p, s, err := shared.read()
+		if err != nil || verifyWatchSession(p, s, shared.active) != nil {
+			return concurrentServiceIdentity{}, fmt.Errorf("service journal changed")
+		}
+		id, err := shared.currentService(ctx, scenario, true)
+		if err != nil {
+			return concurrentServiceIdentity{}, err
+		}
+		detached = &id
+	} else if exerciseDetach {
 		first := h.RunLiveContextDetachAfter(ctx, []string{"Starting service…"}, "deploy", "--yes", "--wait-services")
 		if first.ExitCode != 0 || !strings.Contains(first.Output, "Continuing without waiting for service startup") || strings.Contains(first.Output, "Deployment complete") {
 			return concurrentServiceIdentity{}, fmt.Errorf("service detach did not meet the watch assertions")
@@ -47,9 +57,18 @@ func runWorkloadServiceDeploy(ctx context.Context, h *TestHelper, repo *reposito
 			return concurrentServiceIdentity{}, fmt.Errorf("detached service did not retain exactly one instance")
 		}
 		detached = &identities[0]
+		if shared != nil && !shared.disableActive {
+			point.ServiceHash = activeDigest(*detached)
+			if err := shared.saveActive(saveServiceWatch, point); err != nil {
+				return concurrentServiceIdentity{}, err
+			}
+		}
 	}
 	result := h.RunLiveContextAttached(ctx, "deploy", "--yes", "--wait-services")
 	if result.ExitCode != 0 {
+		if shared != nil && shared.holdActive && campaignSSOFailure(result) {
+			return concurrentServiceIdentity{}, errActiveExpired
+		}
 		return concurrentServiceIdentity{}, fmt.Errorf("service deployment failed with exit code %d", result.ExitCode)
 	}
 	if exerciseDetach && (!strings.Contains(result.Output, "Resuming In-flight Deployment Watch") || strings.Contains(result.Output, "Are you sure you want to proceed with deploying these changes?")) {

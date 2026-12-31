@@ -53,6 +53,8 @@ HEALTH_POLL_INTERVAL = 10
 HEALTH_MAX_WAIT = 1800
 CONTAINER_LOG_INTERVAL = 30
 CONTAINER_LOG_LINES = 100
+# A secondary server traceback can bury the engine exception in a single poll.
+CONTAINER_SCAN_LINES = 1000
 TASK_READ_TIMEOUT = 600
 WORKER_TIMEOUT = 3600
 SERVICE_CONTAINER_LAUNCHER = '/opt/lvx/bin/run-inference-container'
@@ -646,8 +648,8 @@ def container_state():
         return {}, diagnostic_text(exc, 500)
 
 
-def container_logs(since=None):
-    cmd = ['docker', 'logs', '--timestamps', '--tail', str(CONTAINER_LOG_LINES)]
+def container_logs(errors, since=None):
+    cmd = ['docker', 'logs', '--timestamps', '--tail', str(CONTAINER_SCAN_LINES)]
     if since is not None:
         cmd += ['--since', str(since)]
     try:
@@ -655,13 +657,24 @@ def container_logs(since=None):
             cmd + ['lvx-srv'], stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
             text=True, errors='replace', timeout=10,
         )
-        output = diagnostic_text(result.stdout)
-        return (output, '') if result.returncode == 0 else ('', output)
+        if result.returncode != 0:
+            return '', diagnostic_text(result.stdout)
+        # Scan before applying the CloudWatch line and byte limits. Keep the
+        # first exception across polls and the two most recent distinct ones.
+        lines = result.stdout.splitlines()
+        for line in lines:
+            if re.search(r'\b\w*(?:Error|Exception):', line):
+                error = diagnostic_text(line, 500)
+                if error and error not in errors:
+                    errors.append(error)
+                    if len(errors) > 3:
+                        del errors[1]
+        return diagnostic_text('\n'.join(lines[-CONTAINER_LOG_LINES:])), ''
     except Exception as exc:
         return '', diagnostic_text(exc, 500)
 
 
-def startup_failure(message, state, state_error, last_probe):
+def startup_failure(message, state, state_error, last_probe, errors):
     diagnostics = []
     code = 'image_build.container_startup_failed'
     summary = 'Inference container stopped before becoming healthy'
@@ -683,14 +696,15 @@ def startup_failure(message, state, state_error, last_probe):
         diagnostics.append('Container state unavailable: ' + state_error)
     if last_probe:
         diagnostics.append('Last health check: ' + diagnostic_text(last_probe, 1000))
-    logs, log_error = container_logs()
+    logs, log_error = container_logs(errors)
     if logs:
         cw_log('container.logs', output=logs, final=True)
-        lines = logs.splitlines()
-        errors = [line for line in lines[:-20] if re.search(r'\b\w*Error: ', line)]
+    if errors or logs:
+        recent = [diagnostic_text(line, 500) for line in logs.splitlines()[-20:]]
         diagnostics.append('Container startup errors and recent logs:')
-        diagnostics.extend(diagnostic_text(line, 500) for line in errors[-3:] + lines[-20:])
-    else:
+        diagnostics.extend(error for error in errors if error not in recent)
+        diagnostics.extend(recent)
+    if not logs:
         diagnostics.append(
             'Container logs unavailable: ' + log_error if log_error else 'Container produced no startup logs.'
         )
@@ -717,11 +731,12 @@ def wait_for_health(port, path):
     deadline = time.time() + HEALTH_MAX_WAIT
     next_log = 0
     log_since = None
+    errors = []
     last_probe = ''
     while time.time() < deadline:
         state, state_error = container_state()
         if state.get('Status') in ('exited', 'dead') or state.get('OOMKilled'):
-            startup_failure('inference container stopped before becoming healthy', state, state_error, last_probe)
+            startup_failure('inference container stopped before becoming healthy', state, state_error, last_probe, errors)
         try:
             with urllib.request.urlopen(url, timeout=5) as resp:
                 if 200 <= resp.status < 300:
@@ -741,7 +756,7 @@ def wait_for_health(port, path):
         if time.time() >= next_log:
             # Start the next read here to include logs written during this read.
             cursor = int(time.time())
-            logs, log_error = container_logs(log_since)
+            logs, log_error = container_logs(errors, log_since)
             if logs:
                 cw_log('container.logs', output=logs)
             if log_error:
@@ -752,7 +767,7 @@ def wait_for_health(port, path):
             next_log = time.time() + CONTAINER_LOG_INTERVAL
         time.sleep(HEALTH_POLL_INTERVAL)
     state, state_error = container_state()
-    startup_failure(f'health check timed out at {url}', state, state_error, last_probe)
+    startup_failure(f'health check timed out at {url}', state, state_error, last_probe, errors)
 
 
 def wait_for_ami(ami_id):

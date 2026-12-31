@@ -1,6 +1,6 @@
 {
   // Check repository documentation, GitHub templates, and qualification records.
-  "globs": ["*.md", "docs/**/*.md", ".github/**/*.md", "test/qualification/**/*.md"],
+  "globs": ["*.md", "docs/**/*.md", ".github/**/*.md", "qualification/**/*.md"],
 
   // Keep the checks focused on Markdown structure and spacing.
   "config": {

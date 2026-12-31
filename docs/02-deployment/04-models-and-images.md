@@ -37,16 +37,15 @@ Set `--instance-type` on the image for the build worker and
 
 ### Choose a runtime with `--runtime`
 
-LVX Deploy defaults to **vLLM 0.34.0** because that's the version used in our
-[tested deployments](../05-references/tested-deployments.md). It gives you a consistent starting
-point across new images. You can choose another release if your model requires a newer feature or a
-specific fix.
+LVX Deploy defaults to **vLLM 0.36.0** for new images. See the
+[tested deployments](../05-references/tested-deployments.md#vllm-0360-on-aws) for model and GPU
+combinations. Use an explicit version to reproduce an older deployment.
 
 | Selection                             | Version used                                 |
 | ------------------------------------- | -------------------------------------------- |
-| Omit the flag or use `--runtime vllm` | Recommended default, currently `v0.34.0`     |
+| Omit the flag or use `--runtime vllm` | Recommended default, currently `v0.36.0`     |
 | `--runtime vllm@latest`               | Latest stable release when you add the image |
-| `--runtime vllm@v0.34.0`              | The specified version, here `v0.34.0`        |
+| `--runtime vllm@v0.34.0`              | The previous default, `v0.34.0`              |
 
 To select a runtime explicitly, choose one of these commands.
 

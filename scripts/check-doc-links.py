@@ -55,7 +55,7 @@ def missing_links(source, root=ROOT):
 
 def documentation_files(root=ROOT):
     files = set(root.glob('*.md'))
-    for directory in ('docs', '.github', 'test/qualification'):
+    for directory in ('docs', '.github', 'qualification'):
         files.update((root / directory).rglob('*.md'))
     return sorted(files)
 

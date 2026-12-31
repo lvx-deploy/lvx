@@ -34,5 +34,5 @@ Sidecar rate limits apply per instance; AWS WAF is a separate edge layer. Neithe
 against unbounded cloud spending.
 
 The [supported inference contract](docs/03-guides/supported-inference.md) and
-[qualification records](test/qualification/README.md) describe the tested boundary. Keep
+[qualification records](qualification/README.md) describe the tested boundary. Keep
 model/runtime inputs and operator credentials within your own trust policy.

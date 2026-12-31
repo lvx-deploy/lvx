@@ -102,7 +102,12 @@ func TestWorkloadReasoningAPITestsBothResponseForms(t *testing.T) {
 		}
 		if count == 3 {
 			typ = "text/event-stream"
-			body = "data: " + `{"object":"chat.completion.chunk","choices":[{"delta":{"content":"private-content","reasoning":"private-reasoning"},"finish_reason":"stop"}]}` + "\n\ndata: [DONE]\n"
+			body = strings.Join([]string{
+				`data: {"object":"chat.completion.chunk","choices":[{"delta":{"role":"assistant"}}]}`,
+				`data: {"object":"chat.completion.chunk","choices":[{"delta":{"reasoning":"private-reasoning"}}]}`,
+				`data: {"object":"chat.completion.chunk","choices":[{"delta":{"content":"private-content"},"finish_reason":"stop"}]}`,
+				"data: [DONE]",
+			}, "\n\n") + "\n\n"
 		}
 		return &http.Response{StatusCode: 200, Header: http.Header{"Content-Type": []string{typ}}, Body: io.NopCloser(strings.NewReader(body))}, nil
 	})

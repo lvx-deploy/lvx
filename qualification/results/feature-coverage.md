@@ -3,7 +3,7 @@
 These checks ran on different candidates and configurations from October through December 2026. Only
 the two October 30 baseline passes have maintainer approval. Assess changes since each tested
 candidate before reusing a result. See [vLLM 0.34.0 results](vllm-0.34.0.md) for workload
-measurements and [supported inference](../../../docs/03-guides/supported-inference.md) for current
+measurements and [supported inference](../../docs/03-guides/supported-inference.md) for current
 support.
 
 ## Operational findings
@@ -20,14 +20,14 @@ support.
 | Usage logging                   | LVX Deploy enabled and disabled logging and changed retention from 7 to 30 days and back to 7. Privacy checks passed.                                                                             | The test covered one service. Delivery durability, billing accuracy, and multi-instance behavior remain unverified.                                        |
 | Credentials and private models  | LVX Deploy added, refreshed, deleted, and restored Docker Hub credentials. It recognized HTTP 401 for an invalid token and fetched the pinned private model after refresh.                        | Token-exposure scans passed in the November 19 replay. [Credential coverage](#outstanding-qualification) remains partial.                                  |
 | Team access                     | AWS allowed trusted roles, denied new sessions for removed or untrusted roles, and restored access when trust returned. LVX Deploy detected role drift between plan and state.                    | One person used two roles in separate directories on November 19.                                                                                          |
-| Staging and recovery            | LVX Deploy reconciled detached staging work, handled cancellation and retry, recreated a manifest, and reused an image. It reported injected worker and quota failures.                           | Missing credentials could surface after network or storage creation.                                                                                       |
+| Staging and recovery            | LVX Deploy reconciled detached staging work, handled cancellation and retry, recreated a manifest, and reused an image. It reported injected worker and quota failures.                           | Missing credentials could surface after network or storage creation. See the [T4 retry](#december-27-t4-regression).                                       |
 | Inference catalog recovery      | LVX Deploy diagnosed the Mamba cache failure, recommended 128 sequences, saved the fix after a successful retry, and reused it on a fresh image that served authenticated inference.              | One pinned Qwen3.5 9B workload on `g6.2xlarge` in Ohio. The test covered the contribution preview and verified teardown.                                   |
 | Unrecognized image failure      | Staging showed one diagnosis hint. The local prompt passed privacy checks. Reducing the sequence limit to 128 produced a ready AMI and a repeatable contribution draft.                           | The December 24 replay used two builds on one image. The interactive question, service startup and requests were **NOT RUN**.                              |
 | Audit, prune, and local cleanup | Prune removed only the synthetic image-task prefix. Local purge and teardown with retained state succeeded after recovery.                                                                        | Guard objects, the bucket, and bootstrap resources survived pruning. Tag and name searches covered recognized ownership markers only.                      |
 | HTTPS                           | LVX Deploy waited for certificate validation and endpoint DNS separately. TLS and authenticated API checks passed, redeploy made no changes, and teardown removed the expected DNS records.       | The November 19 replay used a public resolver to bypass a cached negative DNS response while preserving the hostname and SNI.                              |
 | Cutover and rollback            | All 165 streaming requests succeeded during cutover and rollback.                                                                                                                                 | The November 19 replay followed [routing and rollback failures](#failures-and-corrections).                                                                |
 | Teardown recovery               | The first deploy started service deletion without waiting. The second resumed deletion and the third completed cleanup.                                                                           | November 19 checks included pre- and post-deploy audits and direct verification that temporary roles, assignments, credentials, and DNS records were gone. |
-| Scaling policies                | LVX Deploy applied fixed and elastic capacity bounds and created, updated, and removed scaling policies.                                                                                          | Tests included a retired latency policy. See [current autoscaling behavior](../../../docs/03-guides/service-autoscaling.md).                               |
+| Scaling policies                | LVX Deploy applied fixed and elastic capacity bounds and created, updated, and removed scaling policies.                                                                                          | Tests included a retired latency policy. See [current autoscaling behavior](../../docs/03-guides/service-autoscaling.md).                               |
 | Autoscaling                     | At target 0.5, the T4 fleet scaled out and back in with 1,500 successful streams. At target 1.0, the A10G fleet handled 900 successful requests.                                                  | Targets were test inputs. A later run recorded an endpoint outage during instance replacement.                                                             |
 | Fleet telemetry                 | One T4 instance published metrics and a temporary sidecar collected metrics from two. The fleet recovered above minimum capacity after workload changes, missing metrics, and collector loss.     | Insufficient capacity blocked two earlier launches.                                                                                                        |
 | WAF controls                    | LVX Deploy enabled, updated, and disabled WAF. Managed rules blocked requests. The rate rule allowed 113 requests before the first HTTP 403. A request succeeded 324 seconds into the test.       | The December 17 rate test used an approximate limit of 100 requests per five minutes. CloudWatch attributed the blocks to `lvx-rate-limit`.                |
@@ -208,7 +208,7 @@ support.
 `c407e08c602f1b0d17b9e8017c004b721431d833f85ce39ce4a586e55aad4527`. All selected
 `Qwen/Qwen2.5-0.5B-Instruct` revision `7ae557604adf67be50417f59c2c2f167def9a775` and vLLM 0.34.0
 digest `sha256:20fdb089454afbb324efa4110a2c025ff7b27cc1a086e07aa580b18df8ad1ce1`. The tests used the
-pins from the [vLLM campaign](../../e2e/testdata/qualification/campaigns/vllm-0.34.0.json) (SHA-256
+pins from the [vLLM campaign](../campaigns/vllm-0.34.0.json) (SHA-256
 `69b398b445dba42552471be92a958be1b6eaed6ee8df3617126ddef7704110bb`). Each run allowed four hours of
 work and two hours for cleanup with $10 reserved for cleanup. Detached local watchdogs supervised
 the first two runs after macOS denied workspace access to the scheduled job. The replay ran under
@@ -221,3 +221,9 @@ checks per project. Billing is pending.
   root snapshot were gone.
 - The [quick start](vllm-0.34.0.md#december-24-quick-start) allowed two GPUs, eight G/VT vCPUs and
   $30.
+
+### December 27 T4 regression
+
+The [vLLM 0.36.0 T4 run](vllm-0.36.0.md#aws-t4-regression) owns the worker interruption and
+retry check for this campaign. The CPU staging retry succeeded while the single T4 continued
+serving the smaller model. The runtime summary records both pins, the candidate and cleanup.

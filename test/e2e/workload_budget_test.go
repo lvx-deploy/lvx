@@ -44,18 +44,11 @@ func TestWorkloadBudgetRequiresReserveAndStopsAtDeadline(t *testing.T) {
 	}
 }
 
-func TestWorkloadBudgetExplicitNoCeilingStillRequiresDeadline(t *testing.T) {
-	start := time.Date(2026, 11, 24, 0, 0, 0, 0, time.UTC)
-	budget := workloadBudget{NoCeiling: true, HourlyEnvelopeCents: 300, FixedEnvelopeCents: 1000, CleanupReserveCents: 1000, Started: start, WorkDeadline: start.Add(4 * time.Hour)}
-	if err := budget.check(start.Add(3 * time.Hour)); err != nil {
-		t.Fatal(err)
-	}
-	if budget.check(budget.WorkDeadline) == nil {
-		t.Fatal("the work deadline still applies without a spending ceiling")
-	}
-	budget.CeilingCents = 5000
+func TestWorkloadBudgetRequiresFiniteCeiling(t *testing.T) {
+	start := time.Now()
+	budget := workloadBudget{HourlyEnvelopeCents: 300, FixedEnvelopeCents: 1000, CleanupReserveCents: 1000, Started: start, WorkDeadline: start.Add(4 * time.Hour)}
 	if budget.validate() == nil {
-		t.Fatal("contradictory ceiling settings must fail")
+		t.Fatal("a deadline cannot replace the spending ceiling")
 	}
 }
 

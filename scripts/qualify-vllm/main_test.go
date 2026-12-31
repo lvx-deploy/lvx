@@ -71,7 +71,7 @@ func TestWatch(t *testing.T) {
 		}
 		for _, want := range []string{
 			"--method POST", marker("v0.100.0"), "@org/team", pin, "v0.34.0", "/releases/tag/v0.100.0",
-			"test/qualification/runbook.md", ".agents/skills/qualify-vllm/SKILL.md for vLLM 0.100.0",
+			"qualification/runbook.md", ".agents/skills/qualify-vllm/SKILL.md for vLLM 0.100.0",
 			"Stop before AWS",
 		} {
 			if !strings.Contains(posts[0], want) {

@@ -24,6 +24,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
@@ -47,6 +48,10 @@ func TestWorkloadMatrixAWS(t *testing.T) {
 
 func runWorkloadScenario(t *testing.T, recovery bool) {
 	t.Helper()
+	reportWorkloadPaths(t, "results.json")
+	if os.Getenv(envRunCampaign) != "" || os.Getenv(envCampaignRows) != "" || os.Getenv(envBuildConcurrency) != "" || os.Getenv(envPipeline) != "" || os.Getenv(envCampaignAction) != "" || os.Getenv(envCampaignRetain) != "" || os.Getenv(envDeferVerification) != "" {
+		t.Fatal("isolated workloads cannot run with campaign controls")
+	}
 	spec, budget, err := loadWorkloadRunConfig(os.Getenv)
 	if err != nil {
 		t.Fatal(err)
@@ -57,7 +62,7 @@ func runWorkloadScenario(t *testing.T, recovery bool) {
 		}
 	}
 	publicWorkload := !recovery && spec.Row.Purpose == "representative-workload"
-	requiresFP8 := spec.Row.NativeFP8
+
 	if publicWorkload && (spec.MaxGPUInstances != spec.Row.MaxGPUInstances || spec.MaxGVTvCPUs != spec.Row.MaxGVTvCPUs) {
 		t.Fatal("workload bounds do not match the reviewed campaign row")
 	}
@@ -90,6 +95,13 @@ func runWorkloadScenario(t *testing.T, recovery bool) {
 	if err := checkLiveSourceClean(context.Background(), runner, root); err != nil {
 		t.Fatal(err)
 	}
+	commit, err := runner.Run(context.Background(), "git", "-C", root, "rev-parse", "HEAD")
+	if err != nil || !workloadRevisionPattern.MatchString(strings.TrimSpace(string(commit))) {
+		t.Fatal("resolve frozen candidate commit")
+	}
+	if err := checkQualificationWorkspace(root, project.Dir, evidenceDir, strings.TrimSpace(string(commit)), "isolated", []workloadMatrixSpec{spec}); err != nil {
+		t.Fatal(err)
+	}
 	manifestTracked := filepath.Join("test", "e2e", spec.ManifestPath)
 	if _, err := runner.Run(context.Background(), "git", "-C", root, "ls-files", "--error-unmatch", "--", manifestTracked); err != nil {
 		t.Fatal("campaign manifest must be tracked in the frozen candidate")
@@ -120,7 +132,7 @@ func runWorkloadScenario(t *testing.T, recovery bool) {
 		preflight.MaxGPUInstances = 1
 	}
 	preflightCtx, cancel := context.WithTimeout(context.Background(), 3*time.Minute)
-	if err := checkWorkloadZoneOfferings(preflightCtx, runner, project.Profile, project.Region, spec.Row.InstanceType, planned.Network.Foundation.ZoneCount); err != nil {
+	if err := checkQualificationZones(preflightCtx, runner, project.Profile, project.Region, planned.Network.Foundation.ZoneCount, deployed.Network.AWS, qualificationTypes([]workloadMatrixSpec{spec}, 1)); err != nil {
 		cancel()
 		t.Fatal(err)
 	}
@@ -129,16 +141,48 @@ func runWorkloadScenario(t *testing.T, recovery bool) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	commit, err := runner.Run(context.Background(), "git", "-C", root, "rev-parse", "HEAD")
-	if err != nil || !workloadRevisionPattern.MatchString(strings.TrimSpace(string(commit))) {
-		t.Fatal("resolve frozen candidate commit")
-	}
 	t.Logf("candidate commit=%s CLI sha256=%s sidecar sha256=%s row=%s model_revision=%s runtime_digest=%s", strings.TrimSpace(string(commit)), cliHash, sidecarHash, spec.Row.ID, spec.Revision, spec.RuntimeDigest)
 	disarmFallback := func() {}
 	// The supervised recovery run gives its remaining cleanup window to the
 	// independent watchdog. Never add a second 90-minute allowance.
 	if !supervised {
 		disarmFallback = registerModelDiversityFailureCleanup(t, h, repo, project)
+	}
+	run := workloadRun{h: h, repo: repo, project: project, root: root, runner: runner, commit: commit, cliHash: cliHash, sidecarHash: sidecarHash}
+	work := t.Context()
+	if !recovery {
+		work = startWorkWindow(t, evidenceDir, &budget, spec.CleanupTimeout, false, project)
+	}
+	results, runErr := run.executeRow(work, spec, budget, preflight, evidenceDir, image, recovery, nil)
+	if len(results) > 0 && results[len(results)-1].Name == "cascade cleanup and absence" && results[len(results)-1].Status == "PASS" {
+		disarmFallback()
+	}
+	if runErr != nil {
+		t.Fatal(runErr)
+	}
+}
+
+// Both live modes exercise the same pinned image, serving and measurement code.
+// Only the campaign owns a project across multiple rows.
+type workloadRun struct {
+	h                    *TestHelper
+	repo                 *repository.ProjectRepository
+	project              liveAWSProject
+	root                 string
+	runner               liveProcessRunner
+	commit               []byte
+	cliHash, sidecarHash string
+}
+
+func (run workloadRun) executeRow(workCtx context.Context, spec workloadMatrixSpec, budget workloadBudget, preflight liveScenarioPreflightConfig, evidenceDir string, image plan.Image, recovery bool, shared *sharedWorkloadProject) ([]workloadResult, error) {
+	h, repo, project, root, runner := run.h, run.repo, run.project, run.root, run.runner
+	t, commit, cliHash, sidecarHash := h.t, run.commit, run.cliHash, run.sidecarHash
+	var err error
+	publicWorkload := !recovery && spec.Row.Purpose == "representative-workload"
+	requiresFP8 := spec.Row.NativeFP8
+	captureSince := budget.Started.Add(-time.Minute)
+	if shared != nil {
+		captureSince = shared.rowStarted
 	}
 	scope := liveInventoryScope{ProjectID: project.ProjectID, Region: project.Region, Profile: project.Profile}
 	client := &http.Client{Timeout: 2 * time.Minute}
@@ -153,21 +197,36 @@ func runWorkloadScenario(t *testing.T, recovery bool) {
 	var generator *workloadGenerator
 	generatorClean := false
 	overlapEvidence := workloadOverlapEvidence{Control: spec.Row.OverlapControl, State: "not-run"}
+	var point *campaignActive
+	var prefix []workloadResult
+	if shared != nil && shared.active != nil {
+		point = shared.active
+		serviceStarted = point.Started
+		overlapEvidence = point.Overlap
+	}
 	if publicWorkload {
-		generator, err = newWorkloadGenerator(runner, scope, project.AccountID)
-		if err != nil {
-			t.Fatal(err)
+		if shared != nil && shared.generator != nil {
+			generator = shared.generator
+		} else {
+			generator, err = newWorkloadGenerator(runner, scope, project.AccountID)
+			if err != nil {
+				return nil, err
+			}
 		}
-		t.Cleanup(func() {
-			if generatorClean {
-				return
-			}
-			ctx, cancel := context.WithTimeout(context.Background(), spec.CleanupTimeout)
-			defer cancel()
-			if err := generator.cleanupAndRevoke(ctx); err != nil {
-				t.Errorf("generator fallback cleanup failed: %v", err)
-			}
-		})
+		if shared == nil {
+			t.Cleanup(func() {
+				if generatorClean {
+					return
+				}
+				ctx, cancel := context.WithTimeout(context.Background(), spec.CleanupTimeout)
+				defer cancel()
+				if err := generator.cleanupAndRevoke(ctx); err != nil {
+					t.Errorf("generator fallback cleanup failed: %v", err)
+				}
+			})
+		} else {
+			shared.generator = generator
+		}
 	}
 	disableThinking := spec.Row.DisableThinking
 	keyRate := 60
@@ -224,32 +283,64 @@ func runWorkloadScenario(t *testing.T, recovery bool) {
 		{Name: "service and resume", Run: func(ctx context.Context) error {
 			ctx, cancel := context.WithTimeout(ctx, serviceWindow)
 			defer cancel()
-			add := h.RunLiveContext(ctx, "service", "add", image.ID, "--name", "workload-qualification", "--instance-type", spec.Row.InstanceType, "--min-instances", "1", "--max-instances", "1", "--yes")
-			serviceID := h.ExtractIDWithPrefix(add.Output, "srv")
-			if add.ExitCode != 0 || validateLiveComponentID(common.ComponentKindService, serviceID) != nil {
-				return fmt.Errorf("plan service")
+			var serviceID string
+			if point != nil {
+				p, readErr := repo.ReadPlan()
+				if readErr != nil {
+					return readErr
+				}
+				scenario, err = overlapGraph(p, spec, point)
+				if err != nil {
+					return err
+				}
+				serviceID = scenario.Services[0].ID
+			} else {
+				add := h.RunLiveContext(ctx, "service", "add", image.ID, "--name", "workload-qualification", "--instance-type", spec.Row.InstanceType, "--min-instances", "1", "--max-instances", "1", "--yes")
+				serviceID = h.ExtractIDWithPrefix(add.Output, "srv")
+				if add.ExitCode != 0 || validateLiveComponentID(common.ComponentKindService, serviceID) != nil {
+					return fmt.Errorf("plan service")
+				}
+				endpoint := h.RunLiveContext(ctx, "endpoint", "add", serviceID, "--name", "qualification", "--with-key=qualification", "--rate-limit", strconv.Itoa(keyRate), "--yes")
+				if endpoint.ExitCode != 0 {
+					return fmt.Errorf("plan endpoint and key")
+				}
+				p, err := repo.ReadPlan()
+				if err != nil {
+					return fmt.Errorf("read service graph")
+				}
+				if shared != nil {
+					st, readErr := repo.ReadState()
+					if readErr != nil || shared.verifyImages(p, st) != nil {
+						return fmt.Errorf("image inventory changed before service deployment")
+					}
+					p.Images = []plan.Image{image}
+				}
+				scenario, err = validateWorkloadServiceGraph(image.ID, spec.Row.InstanceType, keyRate, p)
+				if err != nil {
+					return err
+				}
+				if shared != nil {
+					err = shared.preflight(ctx, preflight)
+				} else {
+					_, err = runLiveScenarioPreflight(ctx, preflight, liveScenarioPreflightDeps{Process: runner, RunCandidate: liveCandidatePreflightRunner(h)})
+				}
+				if err != nil {
+					return err
+				}
+				serviceStarted = time.Now().UTC().Add(-time.Minute)
+				point = &campaignActive{Row: spec.Row.ID, Started: serviceStarted, Overlap: overlapEvidence, Watch: true}
 			}
-			endpoint := h.RunLiveContext(ctx, "endpoint", "add", serviceID, "--name", "qualification", "--with-key=qualification", "--rate-limit", strconv.Itoa(keyRate), "--yes")
-			if endpoint.ExitCode != 0 {
-				return fmt.Errorf("plan endpoint and key")
+			if !point.Watch {
+				serviceIdentity, err = shared.currentService(ctx, scenario, false)
+			} else {
+				serviceIdentity, err = runWorkloadServiceDeploy(ctx, h, repo, runner, scope, scenario, true, shared, point)
 			}
-			p, err := repo.ReadPlan()
 			if err != nil {
-				return fmt.Errorf("read service graph")
-			}
-			scenario, err = validateWorkloadServiceGraph(image.ID, spec.Row.InstanceType, keyRate, p)
-			if err != nil {
-				return err
-			}
-			_, err = runLiveScenarioPreflight(ctx, preflight, liveScenarioPreflightDeps{Process: runner, RunCandidate: liveCandidatePreflightRunner(h)})
-			if err != nil {
-				return err
-			}
-			serviceStarted = time.Now().UTC().Add(-time.Minute)
-			serviceIdentity, err = runWorkloadServiceDeploy(ctx, h, repo, runner, scope, scenario, true)
-			if err != nil {
+				if errors.Is(err, errActiveExpired) {
+					return err
+				}
 				if publicWorkload {
-					diagnosticCtx, diagnosticCancel := context.WithTimeout(context.Background(), 3*time.Minute)
+					diagnosticCtx, diagnosticCancel := context.WithTimeout(workCtx, 3*time.Minute)
 					diagnosticErr := captureWorkloadServiceBootDiagnostic(diagnosticCtx, runner, scope, serviceID, evidenceDir)
 					diagnosticCancel()
 					if diagnosticErr != nil {
@@ -258,8 +349,20 @@ func runWorkloadScenario(t *testing.T, recovery bool) {
 				}
 				return err
 			}
+			if shared != nil && !shared.disableActive && point.Watch {
+				next := *point
+				next.Watch = false
+				next.ServiceHash = activeDigest(serviceIdentity)
+				point = &next
+				if err := shared.saveActive(saveService, point); err != nil {
+					return err
+				}
+			}
 			token, err = readLiveKeySecret(ctx, runner, scope, serviceIdentity.KeyID, serviceIdentity.KeySecretARN)
 			if err != nil {
+				if shared != nil && shared.holdActive && errors.Is(err, errReadExpired) {
+					return errActiveExpired
+				}
 				return err
 			}
 			clientIP, err = fetchWorkloadClientIP(ctx, client, serviceIdentity.EndpointURL)
@@ -414,6 +517,12 @@ func runWorkloadScenario(t *testing.T, recovery bool) {
 				if err != nil {
 					return err
 				}
+				if shared != nil && shared.active != nil {
+					return shared.runMedia(ctx, serviceIdentity.InstanceIDs[0], generator.token, func(url string) error {
+						_, e := assertWorkloadTextOnlyAPI(ctx, client, serviceIdentity.EndpointURL, token, model, url, disableThinking)
+						return e
+					})
+				}
 				probeURL, stop, err := startWorkloadMediaProbe(ctx, runner, scope, serviceIdentity.InstanceIDs[0], generator.token)
 				if err == nil {
 					_, err = assertWorkloadTextOnlyAPI(ctx, client, serviceIdentity.EndpointURL, token, model, probeURL, disableThinking)
@@ -421,7 +530,7 @@ func runWorkloadScenario(t *testing.T, recovery bool) {
 				if stop == nil {
 					return err
 				}
-				cleanupCtx, cancel := context.WithTimeout(context.Background(), 3*time.Minute)
+				cleanupCtx, cancel := context.WithTimeout(workCtx, 3*time.Minute)
 				defer cancel()
 				hit, cleanupErr := stop(cleanupCtx)
 				if hit {
@@ -433,7 +542,10 @@ func runWorkloadScenario(t *testing.T, recovery bool) {
 				ctx, cancel := context.WithTimeout(ctx, 110*time.Minute)
 				defer cancel()
 				defer func() {
-					cleanupCtx, cleanupCancel := context.WithTimeout(context.Background(), 15*time.Minute)
+					if errors.Is(retErr, errActiveExpired) {
+						return
+					}
+					cleanupCtx, cleanupCancel := context.WithTimeout(workCtx, 15*time.Minute)
 					defer cleanupCancel()
 					cleanupErr := generator.cleanupAndRevoke(cleanupCtx)
 					generatorClean = cleanupErr == nil
@@ -447,6 +559,18 @@ func runWorkloadScenario(t *testing.T, recovery bool) {
 				if err != nil {
 					return fmt.Errorf("read generator network state")
 				}
+				if shared != nil && shared.active != nil && shared.active.Benchmark != nil && shared.active.Benchmark.Complete() {
+					data, e := shared.active.Benchmark.combine(scope.Region, spec)
+					if e != nil {
+						return e
+					}
+					return os.WriteFile(filepath.Join(evidenceDir, "measurement.json"), data, 0600)
+				}
+				if shared != nil && shared.active != nil && shared.active.Benchmark == nil {
+					if err := shared.saveBenchmark(benchmarkProgress{Run: generator.token}); err != nil {
+						return err
+					}
+				}
 				hfSecretARN := ""
 				if spec.Row.Gated {
 					hfSecretARN, err = generator.allowGatedTokenizer(ctx, current, serviceIdentity.ServiceID)
@@ -454,11 +578,27 @@ func runWorkloadScenario(t *testing.T, recovery bool) {
 						return err
 					}
 				}
-				instance, err := generator.launch(ctx, current, serviceIdentity.ServiceID)
-				if err != nil {
-					return err
+				instance := generator.instanceID
+				if instance == "" {
+					instance, err = generator.launch(ctx, current, serviceIdentity.ServiceID)
+					if err != nil {
+						return err
+					}
 				}
-				data, measureErr := generator.measure(ctx, instance, filepath.Join(root, "scripts", "qualification_workload_measure.py"), serviceIdentity.EndpointURL, model, spec.Row.Model, spec.Revision, serviceIdentity.KeySecretARN, hfSecretARN, disableThinking, spec.Row.TokenizerBackend, spec.Campaign)
+				var journal *sharedWorkloadProject
+				if shared != nil && shared.active != nil {
+					journal = shared
+					b := *shared.active.Benchmark
+					b.Instance = instance
+					if err := shared.saveBenchmark(b); err != nil {
+						return err
+					}
+				}
+				toolsRoot := root
+				if shared != nil && os.Getenv("LVX_QUALIFICATION_FROZEN") == "1" {
+					toolsRoot = filepath.Join(filepath.Dir(root), "runner")
+				}
+				data, measureErr := generator.measure(ctx, instance, filepath.Join(toolsRoot, "qualification", "scripts", "qualification_workload_measure.py"), serviceIdentity.EndpointURL, model, serviceIdentity.KeySecretARN, hfSecretARN, spec, journal)
 				if len(data) > 0 {
 					if err := os.WriteFile(filepath.Join(evidenceDir, "measurement.json"), data, 0600); err != nil {
 						measureErr = errors.Join(measureErr, fmt.Errorf("save sanitized measurement"))
@@ -501,6 +641,9 @@ func runWorkloadScenario(t *testing.T, recovery bool) {
 					_, err := assertWorkloadAPICapture(ctx, client, serviceIdentity.EndpointURL, token, disableThinking, &privateOutputs)
 					return err
 				}
+				if shared != nil && shared.active != nil {
+					return shared.campaignOverlap(ctx, &serviceIdentity, before, review, api, &overlapEvidence)
+				}
 				return runWorkloadOverlap(ctx, h, runner, scope, serviceIdentity, before, review, api, &overlapEvidence)
 			}},
 		}
@@ -525,13 +668,59 @@ func runWorkloadScenario(t *testing.T, recovery bool) {
 		provision = append(recoverySteps, provision...)
 		overlapEvidence = workloadOverlapEvidence{State: "not-applicable"}
 	}
+	if shared != nil {
+		imageIdentity = shared.ready[image.ID].identity
+		provision = slices.DeleteFunc(provision, func(step workloadStep) bool {
+			return step.Name == "network edge" || step.Name == "image build and resume"
+		})
+		checks = compatibilityChecks(checks)
+	}
+	var activeExpiry bool
+	canSave := shared != nil && !shared.disableActive
+	// The API checks feed private values into the privacy assertions. Refresh
+	// them together if interrupted before those assertions have completed.
+	if point != nil && !point.Watch && len(point.Passed) > 0 {
+		prefix = resumePrefix(point.Passed)
+		if err := provision[0].Run(workCtx); err != nil {
+			return nil, err
+		}
+		if _, _, err := waitForLiveModelList(workCtx, client, serviceIdentity.EndpointURL, token); err != nil {
+			return nil, err
+		}
+		if len(prefix) != len(point.Passed) {
+			next := *point
+			next.Passed = prefix
+			point = &next
+			if err := shared.saveActive(saveService, point); err != nil {
+				return nil, err
+			}
+		}
+		if point.Benchmark != nil && point.Benchmark.Complete() && point.Benchmark.Run == "" {
+			data, err := point.Benchmark.combine(scope.Region, spec)
+			if err != nil {
+				return nil, err
+			}
+			if err := os.WriteFile(filepath.Join(evidenceDir, "measurement.json"), data, 0600); err != nil {
+				return nil, err
+			}
+			generatorClean = true
+		}
+		provision = nil
+		checks = checks[len(prefix)-1:]
+	}
+	var evidenceErr error
+	rowCtx, stopRow := context.WithCancel(workCtx)
+	defer stopRow()
 	captureIndex := 0
 	capture := func(label string, cause error) error {
 		captureIndex++
+		if cause != nil {
+			h.t.Logf("Workload step failed. Check the private checkpoint at %s.", filepath.Join(evidenceDir, fmt.Sprintf("%03d", captureIndex)))
+		}
 		values := append([]string{token, oldToken, clientIP, finalClientIP, workloadSyntheticPrompt, strings.Repeat("x ", 128)}, privateOutputs...)
-		captureCtx, captureCancel := context.WithTimeout(context.Background(), time.Minute)
+		captureCtx, captureCancel := context.WithTimeout(workCtx, time.Minute)
 		defer captureCancel()
-		return captureWorkloadEvidence(captureCtx, runner, scope, project.Dir, evidenceDir, captureIndex, label, serviceIdentity.ServiceID, budget.Started.Add(-time.Minute), values, cause)
+		return captureWorkloadEvidence(captureCtx, runner, scope, project.Dir, evidenceDir, captureIndex, label, serviceIdentity.ServiceID, captureSince, values, cause)
 	}
 	wrapEvidence := func(steps []workloadStep) []workloadStep {
 		out := make([]workloadStep, len(steps))
@@ -540,9 +729,76 @@ func runWorkloadScenario(t *testing.T, recovery bool) {
 			fn := step.Run
 			label := step.Name
 			out[i].Run = func(ctx context.Context) error {
-				err := fn(ctx)
+				started := time.Now()
+				if canSave && shared.holdActive && shared.active != nil {
+					if e := shared.checkReadAccess(ctx); errors.Is(e, errReadExpired) {
+						activeExpiry = true
+						stopRow()
+						return errActiveExpired
+					} else if e != nil {
+						stopRow()
+						return e
+					}
+				}
+				var err error
+				if shared != nil && shared.pipeline && label == "two-instance overlap" {
+					err = shared.finishPrefetch(ctx, spec)
+				}
+				if err == nil {
+					err = fn(ctx)
+				}
+				if err != nil && localCampaignAssertion(label) && shared != nil && shared.active != nil && shared.active.Prefetch != nil {
+					if joinErr := shared.finishPrefetch(ctx, spec); joinErr != nil {
+						stopRow()
+						return errors.Join(err, joinErr)
+					}
+				}
+				if canSave && errors.Is(err, errActiveExpired) && shared.holdActive && shared.active != nil {
+					activeExpiry = true
+					stopRow()
+					return err
+				}
+				if err == nil && canSave {
+					if shared.active != nil {
+						point = shared.active
+					}
+					next := *point
+					next.Overlap = overlapEvidence
+					next.Media, next.Scale = nil, nil
+					if label == "two-instance overlap" {
+						next.ServiceHash = activeDigest(serviceIdentity)
+					}
+					next.Passed = append(slices.Clone(point.Passed), workloadResult{ID: workloadStepID(label), Name: label, Status: "PASS", ElapsedMS: time.Since(started).Milliseconds()})
+					if label == "regional workload measurement" {
+						next.Benchmark = &benchmarkProgress{Cells: point.Benchmark.Cells}
+					}
+					point = &next
+					if e := shared.saveActive(saveService, point); e != nil {
+						stopRow()
+						return e
+					}
+				}
+				if err == nil && canSave && label == "settled no-op" && shared.next != nil {
+					err = shared.startPrefetch(ctx, spec)
+					if errors.Is(err, errActiveExpired) && shared.holdActive && shared.active != nil && shared.active.Prefetch != nil {
+						activeExpiry = true
+						stopRow()
+						return err
+					}
+				}
 				if err != nil {
+					if canSave {
+						canSave = false
+						if e := shared.invalidateActive(); e != nil {
+							stopRow()
+							return errors.Join(err, e)
+						}
+					}
 					if captureErr := capture(label, err); captureErr != nil {
+						evidenceErr = captureErr
+						if shared != nil {
+							stopRow()
+						}
 						return errors.Join(err, captureErr)
 					}
 				}
@@ -553,41 +809,96 @@ func runWorkloadScenario(t *testing.T, recovery bool) {
 	}
 	provision = wrapEvidence(provision)
 	checks = wrapEvidence(checks)
+	// An abort fails the run independently of the observed cleanup result.
+	var controlErr error
 	cleanup := workloadStep{Name: "cascade cleanup and absence", Run: func(ctx context.Context) error {
+		if shared == nil {
+			controlErr = budget.sealWindow()
+		}
 		captureErr := capture("before cleanup", nil)
 		var generatorErr error
 		if generator != nil && !generatorClean {
+			if shared != nil {
+				ctx = workCtx
+			}
 			generatorErr = generator.cleanupAndRevoke(ctx)
 			generatorClean = generatorErr == nil
+		}
+		if shared != nil {
+			if generatorClean {
+				shared.generator = nil
+			}
+			if captureErr != nil || generatorErr != nil || evidenceErr != nil {
+				return errors.Join(captureErr, generatorErr, evidenceErr)
+			}
+			if !canSave || shared.active == nil || len(shared.active.Passed) != len(checks)+len(provision)+len(prefix) {
+				if e := shared.invalidateActive(); e != nil {
+					return e
+				}
+			}
+			err := shared.reset(workCtx, image.ID, imageIdentity, serviceIdentity)
+			if errors.Is(err, errActiveExpired) && canSave && shared.holdActive {
+				activeExpiry = true
+			}
+			return err
 		}
 		cleanupErr := cleanupWorkloadProject(ctx, h, repo, runner, scope, project.AccountID, imageIdentity, serviceIdentity)
 		return errors.Join(captureErr, generatorErr, cleanupErr)
 	}}
-	if recovery {
+	if shared != nil {
+		cleanup.Name = "row cleanup and shared project verification"
+	}
+	if recovery || shared != nil || budget.window != nil {
+		observe := func(step workloadStep, cleanup bool) workloadStep {
+			return recordWorkloadStep(step, cleanup, func(name, status string) error {
+				err := recoveryEvent(evidenceDir, name, status)
+				if recovery || shared != nil {
+					return err
+				}
+				// The isolated test has no recovery dependency on progress events.
+				if err != nil {
+					t.Log("Cannot record isolated test progress")
+				}
+				return nil
+			})
+		}
 		for i := range provision {
-			provision[i] = recordRecoveryStep(evidenceDir, provision[i], false)
+			provision[i] = observe(provision[i], false)
 		}
 		for i := range checks {
-			checks[i] = recordRecoveryStep(evidenceDir, checks[i], false)
+			checks[i] = observe(checks[i], false)
 		}
-		cleanup = recordRecoveryStep(evidenceDir, cleanup, true)
+		cleanup = observe(cleanup, true)
 	}
-	results, runErr := executeBoundedWorkload(context.Background(), spec, budget, provision, checks, cleanup)
+	if shared != nil {
+		reset := cleanup.Run
+		cleanup.Run = func(ctx context.Context) error {
+			if activeExpiry {
+				return errActiveExpired
+			}
+			if canSave && shared.holdActive && shared.active != nil && errors.Is(shared.checkReadAccess(workCtx), errReadExpired) {
+				activeExpiry = true
+				return errActiveExpired
+			}
+			return reset(ctx)
+		}
+	}
+	results, runErr := executeBoundedWorkload(rowCtx, spec, budget, provision, checks, cleanup)
+	if activeExpiry {
+		return nil, errActiveExpired
+	}
+	results = append(slices.Clone(prefix), results...)
+	if controlErr != nil {
+		runErr = errors.Join(runErr, controlErr)
+	}
 	for _, result := range results {
 		t.Logf("%s: %s", result.Name, result.Status)
 	}
-	summary, err := json.MarshalIndent(map[string]any{"schema_version": 1, "inference_recovery": recovery, "campaign_id": spec.Campaign.CampaignID, "manifest_path": spec.ManifestPath, "manifest_sha256": spec.ManifestSHA256, "row": spec.Row.ID, "model": spec.Row.Model, "model_revision": spec.Revision, "runtime_version": spec.Campaign.RuntimeVersion, "runtime_digest": spec.RuntimeDigest, "source_commit": strings.TrimSpace(string(commit)), "cli_sha256": cliHash, "sidecar_sha256": sidecarHash, "overlap_control": overlapEvidence, "applicability": map[string]any{"reasoning_probe": map[string]any{"applicable": spec.Row.ReasoningProbe && !recovery, "reason": "selected by campaign capability"}, "media_rejection_probe": map[string]any{"applicable": spec.Row.MediaProbe && !recovery, "reason": "selected for text-only integration"}, "worker_failure_retry": map[string]any{"applicable": !publicWorkload && !recovery, "reason": "internal regression profile"}}, "results": results}, "", "  ")
+	summary, err := json.MarshalIndent(map[string]any{"schema_version": 1, "inference_recovery": recovery, "shared_project": shared != nil, "campaign_id": spec.Campaign.CampaignID, "manifest_path": spec.ManifestPath, "manifest_sha256": spec.ManifestSHA256, "row": spec.Row.ID, "model": spec.Row.Model, "model_revision": spec.Revision, "runtime_version": spec.Campaign.RuntimeVersion, "runtime_digest": spec.RuntimeDigest, "source_commit": strings.TrimSpace(string(commit)), "cli_sha256": cliHash, "sidecar_sha256": sidecarHash, "overlap_control": overlapEvidence, "applicability": map[string]any{"reasoning_probe": map[string]any{"applicable": spec.Row.ReasoningProbe && !recovery, "reason": "selected by campaign capability"}, "media_rejection_probe": map[string]any{"applicable": spec.Row.MediaProbe && !recovery, "reason": "selected for text-only integration"}, "worker_failure_retry": map[string]any{"applicable": !publicWorkload && !recovery, "reason": "internal regression profile"}}, "results": results}, "", "  ")
 	if err != nil || os.WriteFile(filepath.Join(evidenceDir, "results.json"), summary, 0600) != nil {
-		t.Error("could not write private qualification result summary")
+		return nil, fmt.Errorf("could not write private qualification result summary")
 	}
-	if len(results) > 0 && results[len(results)-1].Name == cleanup.Name && results[len(results)-1].Status == "PASS" {
-		disarmFallback()
-	}
-	token, oldToken, clientIP, finalClientIP = "", "", "", ""
-	privateOutputs = nil
-	if runErr != nil {
-		t.Fatal(runErr)
-	}
+	return results, runErr
 }
 
 func validateRegressionStart(spec workloadMatrixSpec, p plan.Project, s state.Project) (plan.Image, error) {
@@ -641,36 +952,74 @@ func requireAppliedGVTQuota(ctx context.Context, runner liveProcessRunner, scope
 	return nil
 }
 
-// The foundation chooses the first available zones returned by EC2. Recheck
-// their offerings immediately before deploy; EC2 ordering and capacity can
-// still change, so the deploy's own offering/capacity checks remain required.
-func checkWorkloadZoneOfferings(ctx context.Context, runner liveProcessRunner, profile, region, instanceType string, count int) error {
-	if runner == nil || !liveAWSProfilePattern.MatchString(profile) || awsregion.Validate(region) != nil || instanceType == "" || count < 1 || count > 6 {
-		return fmt.Errorf("zone offering check requires a bounded project scope")
+// Match the foundation's EC2 order before deploy. Once provisioned, only
+// the actual public subnets determine where the image workers can launch.
+func checkQualificationZones(ctx context.Context, runner liveProcessRunner, profile, region string, count int, network *state.NetworkAWS, types []string) error {
+	if runner == nil || !liveAWSProfilePattern.MatchString(profile) || awsregion.Validate(region) != nil || len(types) == 0 || count < 3 || count > 4 {
+		return fmt.Errorf("qualification requires four zones, or three in a three-zone region")
 	}
 	base := []string{"--region", region, "--profile", profile, "--output", "json", "--no-cli-pager"}
-	args := append([]string{"ec2", "describe-availability-zones", "--filters", "Name=region-name,Values=" + region, "Name=state,Values=available", "--query", "AvailabilityZones[].ZoneName"}, base...)
-	data, err := runner.Run(ctx, "aws", args...)
 	var zones []string
-	if err != nil || json.Unmarshal(data, &zones) != nil || len(zones) < count {
-		return fmt.Errorf("available project zones could not be established")
-	}
-	args = append([]string{"ec2", "describe-instance-type-offerings", "--location-type", "availability-zone", "--filters", "Name=instance-type,Values=" + instanceType, "--query", "InstanceTypeOfferings[].Location"}, base...)
-	data, err = runner.Run(ctx, "aws", args...)
-	var offerings []string
-	if err != nil || json.Unmarshal(data, &offerings) != nil || offerings == nil {
-		return fmt.Errorf("instance offerings by zone could not be established")
-	}
-	available := make(map[string]bool, len(offerings))
-	for _, zone := range offerings {
-		available[zone] = true
-	}
-	for _, zone := range zones[:count] {
-		if !available[zone] {
-			return fmt.Errorf("a planned foundation zone does not offer the approved instance type")
+	if network == nil {
+		args := append([]string{"ec2", "describe-availability-zones", "--filters", "Name=region-name,Values=" + region, "Name=state,Values=available", "--query", "AvailabilityZones[].ZoneName"}, base...)
+		data, err := runner.Run(ctx, "aws", args...)
+		if err != nil || json.Unmarshal(data, &zones) != nil || min(len(zones), 4) != count {
+			return fmt.Errorf("qualification zone count must match the first four available zones, or all three when only three are available")
+		}
+		zones = zones[:count]
+	} else {
+		for _, subnet := range network.Foundation.Subnets {
+			if subnet.Public && subnet.ID != "" {
+				zones = append(zones, subnet.AvailabilityZone)
+			}
 		}
 	}
+	seen := map[string]bool{}
+	for _, zone := range zones {
+		if len(zone) != len(region)+1 || !strings.HasPrefix(zone, region) || zone[len(region)] < 'a' || zone[len(region)] > 'z' || seen[zone] {
+			return fmt.Errorf("expected distinct regional availability zones")
+		}
+		seen[zone] = true
+	}
+	if len(seen) != count {
+		return fmt.Errorf("public subnet coverage differs from approved zone count")
+	}
+	checked := map[string]bool{}
+	for _, typ := range types {
+		if checked[typ] {
+			continue
+		}
+		if typ == "" {
+			return fmt.Errorf("missing qualification instance type")
+		}
+		args := append([]string{"ec2", "describe-instance-type-offerings", "--location-type", "availability-zone", "--filters", "Name=instance-type,Values=" + typ, "--query", "InstanceTypeOfferings[].Location"}, base...)
+		data, err := runner.Run(ctx, "aws", args...)
+		var offerings []string
+		if err != nil || json.Unmarshal(data, &offerings) != nil {
+			return fmt.Errorf("cannot check zone offerings for %s", typ)
+		}
+		for _, zone := range zones {
+			if !slices.Contains(offerings, zone) {
+				return fmt.Errorf("%s is not offered in selected zone %s", typ, zone)
+			}
+		}
+		checked[typ] = true
+	}
 	return nil
+}
+
+func qualificationTypes(specs []workloadMatrixSpec, concurrency int) []string {
+	var types []string
+	for i, s := range specs {
+		types = append(types, s.Row.InstanceType)
+		if s.Row.Purpose == "representative-workload" {
+			types = append(types, "c6i.large")
+		}
+		if s.Row.ID == "regression" || (concurrency == 2 && i > 0 && campaignPin(s) == campaignPin(specs[i-1])) {
+			types = append(types, defaults.EC2TempWorkerInstanceTypeModelStaging)
+		}
+	}
+	return types
 }
 
 func buildWorkloadCandidate(root, dir string) (string, string, string, error) {
@@ -733,6 +1082,9 @@ func verifyWorkloadSidecar(ctx context.Context, runner liveProcessRunner, scope 
 			case <-time.After(5 * time.Second):
 			}
 		}
+	}
+	if expiredAWSRead(fetchErr) {
+		return fmt.Errorf("retrieve deployed authentication sidecar: %w", errReadExpired)
 	}
 	if fetchErr != nil {
 		// The production runner emits only a command, exit code, and a

@@ -18,6 +18,7 @@ import (
 	"context"
 	_ "embed"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net"
 	"regexp"
@@ -32,9 +33,16 @@ var workloadMediaProbeStart string
 //go:embed testdata/workload_media_probe_stop.sh
 var workloadMediaProbeStop string
 
+//go:embed testdata/workload_media_probe_inspect.sh
+var workloadMediaProbeInspect string
+
 // workloadSSMCommand never retries a submission because a lost response does
 // not prove the command was not accepted. Its output is returned privately.
 func workloadSSMCommand(ctx context.Context, runner liveProcessRunner, scope liveInventoryScope, instance string, commands []string) (string, error) {
+	return probeCommand(ctx, runner, scope, instance, commands, nil)
+}
+
+func probeCommand(ctx context.Context, runner liveProcessRunner, scope liveInventoryScope, instance string, commands []string, submitted func(string) error) (string, error) {
 	if runner == nil || !liveInstancePattern.MatchString(instance) || len(commands) == 0 {
 		return "", fmt.Errorf("SSM probe requires an exact instance")
 	}
@@ -49,14 +57,36 @@ func workloadSSMCommand(ctx context.Context, runner liveProcessRunner, scope liv
 	args := append([]string{"ssm", "send-command", "--instance-ids", instance, "--document-name", "AWS-RunShellScript", "--parameters", string(params), "--timeout-seconds", "120", "--output", "json"}, base...)
 	data, err := runner.Run(ctx, "aws", args...)
 	var sent struct{ Command struct{ CommandID string } }
+	if expiredAWSRead(err) {
+		return "", errReadExpired
+	}
 	if err != nil || json.Unmarshal(data, &sent) != nil || sent.Command.CommandID == "" {
 		return "", fmt.Errorf("SSM probe submission not confirmed")
 	}
+	if submitted != nil {
+		if err := submitted(sent.Command.CommandID); err != nil {
+			return "", err
+		}
+	}
+	return pollProbeCommand(ctx, runner, scope, instance, sent.Command.CommandID, submitted != nil)
+}
+
+func pollProbeCommand(ctx context.Context, runner liveProcessRunner, scope liveInventoryScope, instance, command string, strict bool) (string, error) {
+	base, err := liveAWSInventoryBaseArgs(scope)
+	if err != nil {
+		return "", err
+	}
 	for {
-		args = append([]string{"ssm", "get-command-invocation", "--instance-id", instance, "--command-id", sent.Command.CommandID, "--output", "json"}, base...)
-		data, err = runner.Run(ctx, "aws", args...)
-		var result struct{ Status, StandardOutputContent string }
+		args := append([]string{"ssm", "get-command-invocation", "--instance-id", instance, "--command-id", command, "--output", "json"}, base...)
+		data, err := runner.Run(ctx, "aws", args...)
+		if expiredAWSRead(err) {
+			return "", errReadExpired
+		}
+		var result struct{ Status, StandardOutputContent, CommandId, InstanceId string }
 		if err == nil && json.Unmarshal(data, &result) == nil {
+			if strict && (result.CommandId != command || result.InstanceId != instance) {
+				return "", fmt.Errorf("media command identity changed")
+			}
 			switch result.Status {
 			case "Success":
 				if len(result.StandardOutputContent) > 1024 {
@@ -86,7 +116,7 @@ func startWorkloadMediaProbe(ctx context.Context, runner liveProcessRunner, scop
 	start := []string{"PROBE_DIR=" + workloadShellQuote(dir) + "\nPROBE_TOKEN=" + workloadShellQuote(token) + "\n" + workloadMediaProbeStart}
 	out, err := workloadSSMCommand(ctx, runner, scope, instance, start)
 	stop := func(cleanup context.Context) (bool, error) {
-		commands := []string{"PROBE_DIR=" + workloadShellQuote(dir) + "\n" + workloadMediaProbeStop}
+		commands := []string{"PROBE_DIR=" + workloadShellQuote(dir) + "\nPROBE_TOKEN=" + workloadShellQuote(token) + "\n" + workloadMediaProbeStop}
 		output, e := workloadSSMCommand(cleanup, runner, scope, instance, commands)
 		if e != nil || (output != "CLEAN" && output != "HIT") {
 			return false, fmt.Errorf("media probe cleanup or fetch review failed")
@@ -126,4 +156,125 @@ func TestMediaProbeRequiresContainerReachabilityAndRecognizesFetch(t *testing.T)
 	if err != nil || !hit {
 		t.Fatalf("probe did not detect a fetch: %v", err)
 	}
+}
+
+// A receiver is scoped to one random directory on the verified service host.
+// No prompt, key, client IP or receiver URL is stored.
+type mediaProgress struct {
+	Run, Phase, Command string
+}
+
+func (m mediaProgress) valid() bool {
+	if !generatorRunID.MatchString(m.Run) {
+		return false
+	}
+	switch m.Phase {
+	case "starting", "stopping":
+		return m.Command == "" || liveSSMCommand.MatchString(m.Command)
+	case "ready", "checked", "clean":
+		return m.Command == ""
+	}
+	return false
+}
+
+func (c *sharedWorkloadProject) runMedia(ctx context.Context, instance, run string, probe func(string) error) error {
+	m := mediaProgress{Run: run, Phase: "starting"}
+	save := func(phase, id string) error {
+		m.Phase, m.Command = phase, id
+		if !m.valid() {
+			return fmt.Errorf("invalid media checkpoint")
+		}
+		a := *c.active
+		point := m
+		a.Media = &point
+		return c.saveActive(saveService, &a)
+	}
+	fresh := c.active.Media == nil
+	if fresh {
+		if err := save("starting", ""); err != nil {
+			return err
+		}
+	} else {
+		m = *c.active.Media
+	}
+	if !m.valid() || !liveInstancePattern.MatchString(instance) {
+		return fmt.Errorf("invalid media recovery identity")
+	}
+	if m.Phase == "clean" {
+		return nil
+	}
+	prefix := "PROBE_DIR=" + workloadShellQuote("/tmp/lvx-media-probe-"+m.Run) + "\nPROBE_TOKEN=" + workloadShellQuote(m.Run) + "\n"
+	issue := func(script string, record bool) (string, error) {
+		var submitted func(string) error
+		if record {
+			submitted = func(id string) error { return save(m.Phase, id) }
+		}
+		return probeCommand(ctx, c.runner, c.scope, instance, []string{prefix + script}, submitted)
+	}
+	var out string
+	var err error
+	if m.Command != "" {
+		out, err = pollProbeCommand(ctx, c.runner, c.scope, instance, m.Command, true)
+		if err != nil {
+			return c.mediaError(err)
+		}
+		if m.Phase == "starting" {
+			m.Phase = "ready"
+			m.Command = ""
+		}
+	}
+	if m.Phase == "stopping" {
+		if m.Command == "" {
+			out, err = issue(workloadMediaProbeStop, true)
+		}
+	} else {
+		if m.Phase != "checked" {
+			if fresh {
+				out, err = issue(workloadMediaProbeStart, true)
+			} else {
+				// An unknown start can only be reconciled by proving that the
+				// original listener is running. Never launch a second receiver.
+				out, err = issue(workloadMediaProbeInspect, false)
+			}
+			if err != nil {
+				return c.mediaError(err)
+			}
+			parts := strings.Fields(out)
+			if len(parts) != 2 || parts[0] != "READY" || net.ParseIP(parts[1]).To4() == nil {
+				return fmt.Errorf("original media receiver not verified or previously fetched")
+			}
+			if err := save("ready", ""); err != nil {
+				return err
+			}
+			if err := probe("http://" + parts[1] + ":19387"); err != nil {
+				// Never turn a failed assertion into a resumable check.
+				invalid := c.invalidateActive()
+				cleanup, cancel := context.WithTimeout(ctx, 3*time.Minute)
+				defer cancel()
+				_, stopErr := workloadSSMCommand(cleanup, c.runner, c.scope, instance, []string{prefix + workloadMediaProbeStop})
+				return errors.Join(err, invalid, stopErr)
+			}
+			if err := save("checked", ""); err != nil {
+				return err
+			}
+		}
+		if err := save("stopping", ""); err != nil {
+			return err
+		}
+		out, err = issue(workloadMediaProbeStop, true)
+	}
+	if err != nil {
+		return c.mediaError(err)
+	}
+	if out != "CLEAN" {
+		return fmt.Errorf("media receiver reported a fetch or missing cleanup evidence")
+	}
+	return save("clean", "")
+}
+
+func (c *sharedWorkloadProject) mediaError(err error) error {
+	if c.holdActive && errors.Is(err, errReadExpired) {
+		return errActiveExpired
+	}
+	return err
 }

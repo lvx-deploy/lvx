@@ -103,7 +103,7 @@ func inferencePolicyReasonMessage(reason inferencepolicy.Reason, input inference
 		return DefaultMessageRegistry.Get(ErrorInferenceRuntimeOutsideScope, component, printable(input.Runtime.ID)), true
 	case inferencepolicy.ReasonPipelineOutsideScope:
 		if input.Model.MultimodalKnown {
-			return ErrorMessage(ErrorInferencePipelineOutsideScope, "Text-serving Integration Unavailable", component+" requires a compatible text-only integration. Check the model configuration and select vLLM v0.34.0 for the currently recognized combinations."), true
+			return ErrorMessage(ErrorInferencePipelineOutsideScope, "Text-serving Integration Unavailable", component+" requires a compatible text-only integration. Check the model configuration and select "+FormatRuntimeResolveLabel("vllm")+" for the currently recognized combinations."), true
 		}
 		return DefaultMessageRegistry.Get(ErrorInferencePipelineOutsideScope, component, printable(input.Model.PipelineTag)), true
 	case inferencepolicy.ReasonPipelineMetadataRequiresExplicit:

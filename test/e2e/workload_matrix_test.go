@@ -28,6 +28,7 @@ import (
 
 	"lvx-deploy/internal/catalog"
 	"lvx-deploy/internal/defaults"
+	"lvx-deploy/internal/deploy/providers/aws/workers/imagebuild"
 	"lvx-deploy/internal/inferencefix"
 	"lvx-deploy/internal/inferencepolicy"
 	"lvx-deploy/internal/repository"
@@ -90,7 +91,7 @@ func TestWorkloadMatrixSpecRequiresPinnedAndBoundedInputs(t *testing.T) {
 }
 
 func TestLoadWorkloadRunConfigRequiresExplicitBounds(t *testing.T) {
-	values := map[string]string{EnvE2EAWSWorkloadRow: "regression", EnvE2EAWSWorkloadRevision: workloadMatrixRows["regression"].Revision, EnvE2EAWSWorkloadDigest: "", EnvE2EAWSWorkloadCeiling: "50", EnvE2EAWSWorkloadHourly: "500", EnvE2EAWSWorkloadFixed: "1000", EnvE2EAWSWorkloadReserve: "1000", EnvE2EAWSMaxGVTvCPUs: "8", EnvE2EAWSMaxGPUInstances: "1", EnvE2EAWSWorkloadStarted: "2026-11-24T00:00:00Z", EnvE2EAWSWorkloadDeadline: "2026-11-24T03:00:00Z", EnvE2EAWSWorkloadCleanupMinutes: "60"}
+	values := map[string]string{EnvE2EAWSWorkloadRow: "regression", EnvE2EAWSWorkloadRevision: workloadMatrixRows["regression"].Revision, EnvE2EAWSWorkloadDigest: "", EnvE2EAWSWorkloadCeiling: "50", EnvE2EAWSWorkloadHourly: "500", EnvE2EAWSWorkloadFixed: "1000", EnvE2EAWSWorkloadReserve: "1000", EnvE2EAWSMaxGVTvCPUs: "8", EnvE2EAWSMaxGPUInstances: "1", EnvE2EAWSWorkloadApprovedMinutes: "180", EnvE2EAWSWorkloadStarted: "2026-11-24T00:00:00Z", EnvE2EAWSWorkloadDeadline: "2026-11-24T03:00:00Z", EnvE2EAWSWorkloadCleanupMinutes: "60"}
 	getenv := func(key string) string { return values[key] }
 	spec, budget, err := loadWorkloadRunConfig(getenv)
 	if err != nil || spec.Row.ID != "regression" || budget.CeilingCents != 5000 {
@@ -107,9 +108,8 @@ func TestLoadWorkloadRunConfigRequiresExplicitBounds(t *testing.T) {
 	}
 	values[EnvE2EAWSWorkloadDigest] = ""
 	values[EnvE2EAWSWorkloadCeiling] = "none"
-	spec, budget, err = loadWorkloadRunConfig(getenv)
-	if err != nil || !spec.NoSpendCeiling || !budget.NoCeiling || spec.SpendCeilingUSD != 0 {
-		t.Fatalf("explicit no-ceiling selection was not preserved: %v", err)
+	if _, _, err = loadWorkloadRunConfig(getenv); err == nil {
+		t.Fatal("unlimited spending accepted")
 	}
 	values[EnvE2EAWSWorkloadCeiling] = ""
 	if _, _, err = loadWorkloadRunConfig(getenv); err == nil {
@@ -135,8 +135,34 @@ func TestWorkloadImageRequiresPinnedResolvedSettings(t *testing.T) {
 	}
 }
 
-// The campaign records successful inputs. Only a documented failure followed
-// by recovery warrants automatic tuning or a hardware recommendation.
+// The 0.36.0 L4 comparison established a startup failure, but its cause is unknown.
+func TestCandidateQualificationBuildFix(t *testing.T) {
+	campaign, _, _, err := loadWorkloadCampaign("vllm-0.36.0.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	seen := false
+	for _, row := range campaign.Rows {
+		target := catalog.InferenceTarget{RepoID: row.Model, Revision: row.Revision, Runtime: plan.RuntimeTypeVLLM, Tag: campaign.RuntimeVersion, Digest: campaign.RuntimeDigest, InstanceType: row.InstanceType}
+		matches := inferencefix.Matches(target, nil, inferencefix.BuiltIn())
+		if row.ID == "general-g6" {
+			seen = true
+			if row.MaxModelLen != 8192 || row.MaxNumSeqs != 128 || len(matches) != 1 || matches[0].Kind != inferencefix.Exact || !matches[0].Automatic || !matches[0].Unclassified() || matches[0].Inference.RuntimeArgs["max-num-seqs"] != "128" {
+				t.Fatalf("unexpected L4 settings: %+v", matches)
+			}
+		} else {
+			for _, m := range matches {
+				if m.Kind == inferencefix.Exact && m.Automatic {
+					t.Fatalf("unexpected automatic fix on %s: %+v", row.ID, m)
+				}
+			}
+		}
+	}
+	if !seen {
+		t.Fatal("missing L4 comparison")
+	}
+}
+
 func TestQualificationBuildFixes(t *testing.T) {
 	campaign, _, _, err := loadWorkloadCampaign("vllm-0.34.0.json")
 	if err != nil {
@@ -194,6 +220,21 @@ func TestWorkloadImageMatchesCampaignExpectations(t *testing.T) {
 	}
 }
 
+func qualificationImageFixture(spec workloadMatrixSpec) plan.Image {
+	row, campaign := spec.Row, spec.Campaign
+
+	pipeline := ""
+	if row.TextOnly {
+		pipeline = "image-text-to-text"
+	}
+	if row.ReasoningParser == "gemma4" {
+		pipeline = "any-to-any"
+	}
+	hf := &common.ModelSourceHuggingFace{RepoID: row.Model, Revision: row.Revision, PipelineTag: pipeline, SafetensorsParametersByDtype: map[string]int64{row.CheckpointDType: 1}, Config: &common.HFModelConfig{Architectures: []string{row.Architecture}, ModelType: row.ModelType, TextModelType: row.TextModelType, MaxModelLen: 262144}}
+	inference := plan.ImageInference{RuntimeArgs: workloadRuntimeArgs(row.MaxModelLen, row.MaxNumSeqs)}
+	return plan.Image{Component: plan.Component{OnDeploy: common.ActionCreate}, InstanceType: row.InstanceType, Inference: inference, Resolved: &plan.ImageResolution{Architecture: "x86_64", Accelerator: "nvidia", Fingerprint: "pinned", GPU: &plan.ImageGPU{Count: 1, InstanceType: row.InstanceType}, Inference: inference, TextOnly: row.TextOnly, ReasoningParser: row.ReasoningParser, Runtime: plan.ImageRuntimeSnapshot{Type: plan.RuntimeTypeVLLM, Tag: campaign.RuntimeVersion, Digest: campaign.RuntimeDigest}, Model: plan.ImageModelSnapshot{Source: common.ModelSource{Type: common.ModelSourceTypeHuggingFace, HuggingFace: hf}}}}
+}
+
 func checkWorkloadCampaignImages(t *testing.T, name string) {
 	campaign, _, _, err := loadWorkloadCampaign(name)
 	if err != nil {
@@ -211,21 +252,11 @@ func checkWorkloadCampaignImages(t *testing.T, name string) {
 				MaxGVTvCPUs: max(1, row.MaxGVTvCPUs), MaxGPUInstances: row.MaxGPUInstances,
 				SpendCeilingUSD: 50, Deadline: 4 * time.Hour, CleanupTimeout: time.Hour,
 			}
-			newImage := func() plan.Image {
-				pipeline := ""
-				if row.TextOnly {
-					pipeline = "image-text-to-text"
-				}
-				if row.ReasoningParser == "gemma4" {
-					pipeline = "any-to-any"
-				}
-				hf := &common.ModelSourceHuggingFace{RepoID: row.Model, Revision: row.Revision, PipelineTag: pipeline, SafetensorsParametersByDtype: map[string]int64{row.CheckpointDType: 1}, Config: &common.HFModelConfig{Architectures: []string{row.Architecture}, ModelType: row.ModelType, TextModelType: row.TextModelType, MaxModelLen: 262144}}
-				inference := plan.ImageInference{RuntimeArgs: workloadRuntimeArgs(row.MaxModelLen, row.MaxNumSeqs)}
-				return plan.Image{Component: plan.Component{OnDeploy: common.ActionCreate}, InstanceType: row.InstanceType, Inference: inference, Resolved: &plan.ImageResolution{Architecture: "x86_64", Accelerator: "nvidia", Fingerprint: "pinned", GPU: &plan.ImageGPU{Count: 1, InstanceType: row.InstanceType}, Inference: inference, TextOnly: row.TextOnly, ReasoningParser: row.ReasoningParser, Runtime: plan.ImageRuntimeSnapshot{Type: plan.RuntimeTypeVLLM, Tag: campaign.RuntimeVersion, Digest: campaign.RuntimeDigest}, Model: plan.ImageModelSnapshot{Source: common.ModelSource{Type: common.ModelSourceTypeHuggingFace, HuggingFace: hf}}}}
-			}
+			newImage := func() plan.Image { return qualificationImageFixture(spec) }
 			if err := validateWorkloadImage(spec, newImage()); err != nil {
 				t.Fatal(err)
 			}
+			checkCampaignLaunch(t, newImage(), row)
 			changes := map[string]func(*plan.Image){
 				"repository": func(i *plan.Image) { i.Resolved.Model.Source.HuggingFace.RepoID = "other/model" },
 				"revision":   func(i *plan.Image) { i.Resolved.Model.Source.HuggingFace.Revision = strings.Repeat("c", 40) },
@@ -269,6 +300,34 @@ func checkWorkloadCampaignImages(t *testing.T, name string) {
 				})
 			}
 		})
+	}
+}
+
+// Check the command that the image worker would run for every pinned campaign row.
+func checkCampaignLaunch(t *testing.T, img plan.Image, row workloadMatrixRow) {
+	t.Helper()
+	img.ModelID = "mdl-test1234"
+	img.Resolved.Runtime.UpstreamImageRef = "docker.io/vllm/vllm-openai"
+	dest, err := imagebuild.BuildImageAMIDestination(imagebuild.ImageBuildDestinationParams{
+		ProjectID: "prj-test1234", Image: img, Region: "us-east-1",
+		RegistryURI:   "123456789012.dkr.ecr.us-east-1.amazonaws.com",
+		HasStateModel: true, StateModel: state.Model{Status: state.ModelStatusReady},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := []string{"/opt/lvx/model", "--max-model-len=" + strconv.Itoa(row.MaxModelLen)}
+	if row.MaxNumSeqs > 0 {
+		want = append(want, "--max-num-seqs="+strconv.Itoa(row.MaxNumSeqs))
+	}
+	if row.TextOnly {
+		want = append(want, "--language-model-only", "--disable-mm-embeds")
+	}
+	if row.ReasoningParser != "" {
+		want = append(want, "--reasoning-parser", row.ReasoningParser)
+	}
+	if !reflect.DeepEqual(dest.ContainerStartCommand, want) || !strings.HasSuffix(dest.CachedImageURI, "@"+img.Resolved.Runtime.Digest) {
+		t.Fatalf("campaign launch %q at %q, want %q pinned to %s", dest.ContainerStartCommand, dest.CachedImageURI, want, img.Resolved.Runtime.Digest)
 	}
 }
 
@@ -331,14 +390,14 @@ func TestWorkloadZoneOfferingsChecksSelectedZones(t *testing.T) {
 	for _, tc := range []struct {
 		offerings string
 		fail      bool
-	}{{`["us-west-2a","us-west-2b"]`, false}, {`["us-west-2a"]`, true}, {`null`, true}} {
+	}{{`["us-west-2a","us-west-2b","us-west-2c"]`, false}, {`["us-west-2a"]`, true}, {`null`, true}} {
 		runner := livePreflightProcessFunc(func(_ context.Context, _ string, args ...string) ([]byte, error) {
 			if len(args) > 1 && args[1] == "describe-availability-zones" {
 				return []byte(`["us-west-2a","us-west-2b","us-west-2c"]`), nil
 			}
 			return []byte(tc.offerings), nil
 		})
-		if err := checkWorkloadZoneOfferings(context.Background(), runner, "qualification-test", "us-west-2", "g4dn.xlarge", 2); (err != nil) != tc.fail {
+		if err := checkQualificationZones(context.Background(), runner, "qualification-test", "us-west-2", 3, nil, []string{"g4dn.xlarge"}); (err != nil) != tc.fail {
 			t.Fatalf("offerings=%s err=%v", tc.offerings, err)
 		}
 	}

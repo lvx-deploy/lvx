@@ -26,18 +26,27 @@ func TestTextOnlyIntegrationIsSpecificToArchitectureTaskAndRuntime(t *testing.T)
 		{"Gemma4ForConditionalGeneration", "gemma4", "gemma4_text", "any-to-any", "gemma4"},
 	} {
 		source := common.ModelSource{HuggingFace: &common.ModelSourceHuggingFace{PipelineTag: tc.tag, Config: &common.HFModelConfig{Architectures: []string{tc.arch}, ModelType: tc.model, TextModelType: tc.text}}}
-		if !KnownMultimodal(source) || !TextOnlyIntegration(source, "vllm", "v0.34.0") {
-			t.Fatalf("expected integration for %s", tc.arch)
+		if !KnownMultimodal(source) {
+			t.Fatalf("unrecognized architecture %s", tc.arch)
 		}
-		if got := ReasoningParser(source, "vllm", "v0.34.0"); got != tc.parser {
-			t.Fatalf("parser for %s = %q, want %q", tc.arch, got, tc.parser)
+		for _, tag := range []string{"v0.34.0", "v0.36.0"} {
+			if !TextOnlyIntegration(source, "vllm", tag) {
+				t.Fatalf("missing integration for %s on %s", tc.arch, tag)
+			}
+			if got := ReasoningParser(source, "vllm", tag); got != tc.parser {
+				t.Fatalf("parser for %s on %s = %q, want %q", tc.arch, tag, got, tc.parser)
+			}
 		}
-		if TextOnlyIntegration(source, "vllm", "v0.32.0") || TextOnlyIntegration(source, "vllm", "v0.35.0") {
-			t.Fatal("unverified runtime must not inherit integration")
+		for _, tag := range []string{"v0.32.0", "v0.35.0", "v0.36.1", "latest"} {
+			if TextOnlyIntegration(source, "vllm", tag) || ReasoningParser(source, "vllm", tag) != "" {
+				t.Fatalf("unverified runtime %s inherited settings for %s", tag, tc.arch)
+			}
 		}
 		source.HuggingFace.PipelineTag = "text-to-video"
-		if TextOnlyIntegration(source, "vllm", "v0.34.0") {
-			t.Fatal("incompatible task accepted")
+		for _, tag := range []string{"v0.34.0", "v0.36.0"} {
+			if TextOnlyIntegration(source, "vllm", tag) || ReasoningParser(source, "vllm", tag) != "" {
+				t.Fatalf("incompatible task accepted for %s on %s", tc.arch, tag)
+			}
 		}
 	}
 }

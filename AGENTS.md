@@ -6,7 +6,7 @@ Read `../AGENTS.md` when present for the workflow across the CLI and website rep
 Use **LVX Deploy** in prose, `lvx` for the command, and the actual names of identifiers such as
 `lvx-auth`. AWS is the only implemented provider. The
 [supported inference guide](docs/03-guides/supported-inference.md) defines the public contract.
-Follow the [support expansion policy](test/qualification/policy.md#support-expansion) before
+Follow the [support expansion policy](qualification/policy.md#support-expansion) before
 advertising new workloads, hardware, runtimes, or routes.
 
 ## Working locally
@@ -27,7 +27,7 @@ env -u LVX_E2E_AWS NO_COLOR=1 go test ./... -count=1 -timeout 20m
 ```
 
 Never start live AWS work without explicit authorization. For an authorized qualification run,
-follow the [credential lookup procedure](test/qualification/runbook.md#qualification-credentials).
+follow the [credential lookup procedure](qualification/runbook.md#qualification-credentials).
 Check `~/.config/lvx-deploy/qualification.json` before asking for setup. Never print credentials or
 commit project files, secrets, or raw logs.
 
@@ -131,12 +131,8 @@ replace `HEAD` with the branch's base commit. This check is local and read-only.
 
 ## vLLM release reviews
 
-Follow the [release assessment](MAINTAINING.md#review-a-vllm-release) and the
-[qualification skill](.agents/skills/qualify-vllm/SKILL.md). Review every stable release, including
-skipped versions. Explain the benefit to users separately from the tests required. Draft a public
-decision with a reason and next step for each version. Keep the
-[release status](docs/03-guides/supported-inference.md#vllm-release-status) consistent with
-maintainer decisions. Get authorization before posting, running AWS tests or promoting a runtime.
+Follow the [qualification maintainer guide](qualification/AGENTS.md) for release reviews, live
+campaigns, checkpoint recovery and cleanup. Obtain explicit authorization before live work.
 
 ## Documentation and qualification
 
@@ -151,12 +147,12 @@ maintainer decisions. Get authorization before posting, running AWS tests or pro
   `../lvxdeploy.com/`. Local sync includes uncommitted edits. For authorized publication, push the
   reviewed CLI commit, pin its full SHA in the site's `docs-source.json`, and run
   `pnpm build:release`.
-- Follow the [retention policy](test/qualification/policy.md#results-and-retention). Update one
+- Follow the [retention policy](qualification/policy.md#results-and-retention). Update one
   summary per runtime version or the shared
-  [feature coverage](test/qualification/results/feature-coverage.md). Preserve failures,
+  [feature coverage](qualification/results/feature-coverage.md). Preserve failures,
   corrections, decisions, and cleanup exceptions. Include tested revisions and binary hashes in the
   summary. Keep raw evidence, private paths, and archive checksums outside the checkout. Follow the
-  [runbook](test/qualification/runbook.md#original-evidence). Never add per-run reports. New
+  [runbook](qualification/runbook.md#original-evidence). Never add per-run reports. New
   document categories require maintainer approval.
 - Publish only successful combinations in
   [tested deployments](docs/05-references/tested-deployments.md). Link existing guides. A passing

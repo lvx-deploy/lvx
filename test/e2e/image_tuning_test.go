@@ -293,7 +293,7 @@ func TestImageTuningRetrySaveAndReuse(t *testing.T) {
 		t.Fatal("explicit zeros did not restore defaults")
 	}
 	run("add", "private-org/model", "--name", "different-runtime", "--runtime", "vllm@v0.32.0", "--yes").AssertSuccess(t).
-		AssertContains(t, "Related fix").AssertContains(t, "vllm@v0.34.0").AssertContains(t, "--runtime-arg max-num-seqs=64").
+		AssertContains(t, "Related fix").AssertContains(t, "vllm@v0.36.0").AssertContains(t, "--runtime-arg max-num-seqs=64").
 		AssertContains(t, "unverified with vllm@v0.32.0").AssertContains(t, "pass the flag explicitly").
 		AssertNotContains(t, "Apply --runtime-arg max-num-seqs").AssertNotContains(t, "Applied configuration fixes")
 	if got := read().Images[4]; len(got.Inference.RuntimeArgs) != 0 || got.Resolved.Inference.RuntimeArgs["max-num-seqs"] != "" || got.Resolved.Runtime.Tag != "v0.32.0" {

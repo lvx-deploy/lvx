@@ -175,7 +175,10 @@ allow up to 512 characters and exclude `:` and `*`.
 
 - During inference health checks, new workers send `container.logs` and `health.wait.progress`
   events about every 30 seconds to the attempt stream.
-- CloudWatch batches hold up to 100 lines or 12 KB. Persisted lines are limited to 500 bytes each.
+- Workers scan up to 1,000 lines per read and keep the first exception they find and up to two
+  recent exceptions across reads. An earlier error can still fall outside the scan.
+- Each `container.logs` event holds up to 100 lines or 12 KB. Failed builds keep the exceptions and
+  the last 20 available lines in diagnostics, with up to 500 bytes per line.
 - An exited or out-of-memory container fails the build immediately. Otherwise, the inference health
   timeout is 30 minutes.
 - An AMI snapshot can remain pending for more than an hour.

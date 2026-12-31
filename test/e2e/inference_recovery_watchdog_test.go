@@ -60,10 +60,10 @@ func recoveryEvent(dir, step, status string) error {
 	return f.Sync()
 }
 
-func recordRecoveryStep(dir string, step workloadStep, cleanup bool) workloadStep {
+func recordWorkloadStep(step workloadStep, cleanup bool, report func(string, string) error) workloadStep {
 	run := step.Run
 	step.Run = func(ctx context.Context) error {
-		start := recoveryEvent(dir, step.Name, "RUNNING")
+		start := report(step.Name, "RUNNING")
 		if start != nil && !cleanup {
 			return start
 		}
@@ -72,7 +72,14 @@ func recordRecoveryStep(dir string, step workloadStep, cleanup bool) workloadSte
 		if err != nil {
 			status = "FAIL"
 		}
-		return errors.Join(start, err, recoveryEvent(dir, step.Name, status))
+		if err == errResetSSO || errors.Is(err, errActiveExpired) {
+			status = "BLOCKED"
+		}
+		end := report(step.Name, status)
+		if start == nil && end == nil {
+			return err
+		}
+		return errors.Join(start, err, end)
 	}
 	return step
 }
@@ -154,7 +161,10 @@ func TestRecoveryStarted(t *testing.T) {
 func TestRecoveryProgress(t *testing.T) {
 	dir := t.TempDir()
 	step := workloadStep{Name: "same image retry", Run: func(context.Context) error { return fmt.Errorf("private-error") }}
-	if recordRecoveryStep(dir, step, false).Run(t.Context()) == nil {
+	record := func(dir string, step workloadStep, cleanup bool) workloadStep {
+		return recordWorkloadStep(step, cleanup, func(name, status string) error { return recoveryEvent(dir, name, status) })
+	}
+	if record(dir, step, false).Run(t.Context()) == nil {
 		t.Fatal("lost failure")
 	}
 	path := filepath.Join(dir, "progress.jsonl")
@@ -179,10 +189,10 @@ func TestRecoveryProgress(t *testing.T) {
 	called := false
 	step.Run = func(context.Context) error { called = true; return nil }
 	missing := filepath.Join(dir, "missing")
-	if recordRecoveryStep(missing, step, false).Run(t.Context()) == nil || called {
+	if record(missing, step, false).Run(t.Context()) == nil || called {
 		t.Fatal("work started without durable progress")
 	}
-	if recordRecoveryStep(missing, step, true).Run(t.Context()) == nil || !called {
+	if record(missing, step, true).Run(t.Context()) == nil || !called {
 		t.Fatal("missing progress must not block cleanup")
 	}
 }

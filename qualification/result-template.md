@@ -28,6 +28,13 @@ campaign.
 | ------------------------- | -------------------------- | ---------------------------- | --------------------- |
 |                           | `NOT RUN`                  |                              |                       |
 
+For a shared campaign, record the approved concurrency, actual build batches, retained weights and
+caches, and service order. Include elapsed times for setup, shared staging, each build batch,
+service deployment, measurements, resets and teardown. Count overlapping builds once per batch.
+Record a failed build separately from any service checks that never started. Identify the isolated
+regression that covered lifecycle checks. Mark untouched rows `NOT RUN` when a shared prerequisite
+failed.
+
 Identify owners of shared operational checks. Keep measurements with their actual inputs, method,
 samples, output lengths, failures, and dates. Separate cold start from warm latency; dated price
 estimates are not actual billing.
@@ -39,6 +46,11 @@ controls, and their final disposition. Record teardown, audit and direct invento
 cleanup exceptions. Omit credentials, payloads, account IDs, raw logs, and private file paths.
 
 ## Decision and next action
+
+For a [runtime promotion](runbook.md#review-a-completed-qualification), compare the tested settings
+with the proposed defaults. Record each workaround, its source, evidence for keeping or omitting it
+on the new pins, and any required retest or optional experiment. Identify the proposed CLI revision
+and runtime digest, then record the recommendation separately from maintainer approval.
 
 State unresolved defects/review, candidate changes requiring reruns or justified evidence reuse, and
 the exact claim approved. A pass is separate from approval and runtime promotion. Link public

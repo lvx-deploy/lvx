@@ -123,37 +123,41 @@ func TestInferenceSettingsGuardBlocksPendingBuildButAllowsCleanup(t *testing.T) 
 }
 
 func TestInferenceSettingsGuardChecksDerivedModeAndManagedArgs(t *testing.T) {
-	image := supportedImage("img-qwen", common.ActionCreate)
-	image.Resolved.Runtime.Tag = "v0.34.0"
-	image.Resolved.Model.Source.HuggingFace = &common.ModelSourceHuggingFace{PipelineTag: "image-text-to-text", Config: &common.HFModelConfig{Architectures: []string{"Qwen3_5ForConditionalGeneration"}, ModelType: "qwen3_5", TextModelType: "qwen3_5_text", MaxModelLen: 8192}}
-	project := projectWithImages(image)
-	build := func() error {
-		execPlan, err := planner.BuildExecutionPlan(project, &types.Project{}, planner.ExecutionPlanOptions{Mode: planner.PlanModeLocal})
-		if err != nil {
-			t.Fatal(err)
-		}
-		return ValidateInferenceExecutionPlan(project, execPlan)
-	}
-	if build() == nil {
-		t.Fatal("must reject a missing derived text-only setting")
-	}
-	project.Assets.Images[0].Resolved.TextOnly = true
-	project.Assets.Images[0].Resolved.ReasoningParser = "qwen3"
-	if err := build(); err != nil {
-		t.Fatalf("valid derived mode rejected: %v", err)
-	}
-	img := &project.Assets.Images[0]
-	img.Inference.RuntimeArgs = common.RuntimeArgs{"max-model-len": "8193", "future-option": "opaque"}
-	if build() == nil {
-		t.Fatal("unpinned runtime arguments accepted")
-	}
-	img.Resolved.Inference = img.Inference
-	if err := build(); err != nil {
-		t.Fatalf("engine-owned settings rejected: %v", err)
-	}
-	img.Inference.RuntimeArgs["port"] = "9999"
-	if build() == nil {
-		t.Fatal("managed option must fail before provider work")
+	for _, tag := range []string{"v0.34.0", "v0.36.0"} {
+		t.Run(tag, func(t *testing.T) {
+			image := supportedImage("img-qwen", common.ActionCreate)
+			image.Resolved.Runtime.Tag = tag
+			image.Resolved.Model.Source.HuggingFace = &common.ModelSourceHuggingFace{PipelineTag: "image-text-to-text", Config: &common.HFModelConfig{Architectures: []string{"Qwen3_5ForConditionalGeneration"}, ModelType: "qwen3_5", TextModelType: "qwen3_5_text", MaxModelLen: 8192}}
+			project := projectWithImages(image)
+			build := func() error {
+				execPlan, err := planner.BuildExecutionPlan(project, &types.Project{}, planner.ExecutionPlanOptions{Mode: planner.PlanModeLocal})
+				if err != nil {
+					t.Fatal(err)
+				}
+				return ValidateInferenceExecutionPlan(project, execPlan)
+			}
+			if build() == nil {
+				t.Fatal("must reject a missing derived text-only setting")
+			}
+			project.Assets.Images[0].Resolved.TextOnly = true
+			project.Assets.Images[0].Resolved.ReasoningParser = "qwen3"
+			if err := build(); err != nil {
+				t.Fatalf("valid derived mode rejected: %v", err)
+			}
+			img := &project.Assets.Images[0]
+			img.Inference.RuntimeArgs = common.RuntimeArgs{"max-model-len": "8193", "future-option": "opaque"}
+			if build() == nil {
+				t.Fatal("unpinned runtime arguments accepted")
+			}
+			img.Resolved.Inference = img.Inference
+			if err := build(); err != nil {
+				t.Fatalf("engine-owned settings rejected: %v", err)
+			}
+			img.Inference.RuntimeArgs["port"] = "9999"
+			if build() == nil {
+				t.Fatal("managed option must fail before provider work")
+			}
+		})
 	}
 }
 

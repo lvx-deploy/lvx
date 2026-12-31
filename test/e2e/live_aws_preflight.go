@@ -45,6 +45,10 @@ var (
 )
 
 type liveScenarioPreflightConfig struct {
+	// Only the campaign runner supplies the exact pending image IDs and types.
+	BuildTypes              map[string]string
+	ServingID               string // Only an already verified single-instance service may coexist with a build.
+	RequireStagingQuota     bool
 	SourceRoot              string
 	ProjectDir              string
 	ExpectedProjectID       string
@@ -82,8 +86,10 @@ type livePreflightCheck struct {
 }
 
 type liveScenarioPreflightDeps struct {
-	Process      liveProcessRunner
-	RunCandidate func(context.Context) *CmdResult
+	// Only a revalidated, unlaunched campaign batch can retry existing CREATEs.
+	CapacityRetryBaseline func(plantypes.Project, state.Project) (state.Project, error)
+	Process               liveProcessRunner
+	RunCandidate          func(context.Context) *CmdResult
 }
 
 type liveGPUPlanSummary struct {
@@ -231,7 +237,14 @@ func runLiveScenarioPreflight(ctx context.Context, config liveScenarioPreflightC
 	if instanceType == "" {
 		instanceType = livePreflightInstanceType
 	}
-	gpuSummary, err := summarizeLiveGPUPlan(planProject, stateProject, instanceType)
+	if deps.CapacityRetryBaseline != nil {
+		// Count the original pending CREATEs. Strict CLI preflight still reads the real files.
+		stateProject, err = deps.CapacityRetryBaseline(planProject, stateProject)
+		if err != nil {
+			return nil, err
+		}
+	}
+	gpuSummary, err := summarizeCampaignGPUPlan(planProject, stateProject, instanceType, config.BuildTypes, config.ServingID)
 	if err != nil {
 		return nil, err
 	}
@@ -245,13 +258,28 @@ func runLiveScenarioPreflight(ctx context.Context, config liveScenarioPreflightC
 	if err := checkLiveSourceClean(ctx, deps.Process, config.SourceRoot); err != nil {
 		return nil, err
 	}
-	if config.MaxGPUInstances > 0 {
-		if err := checkLiveInstanceTypeOffering(ctx, deps.Process, project.Profile, project.Region, instanceType); err != nil {
+	planned := map[string]int{}
+	if config.BuildTypes != nil {
+		for _, typ := range config.BuildTypes {
+			planned[typ]++
+		}
+	} else if config.MaxGPUInstances > 0 {
+		planned[instanceType] = gpuSummary.MaximumInstances
+	}
+	for typ := range planned {
+		if err := checkLiveInstanceTypeOffering(ctx, deps.Process, project.Profile, project.Region, typ); err != nil {
 			return nil, err
 		}
 	}
 	if config.MaxGVTvCPUs > 0 {
-		if err := checkLiveGVTvCPUCeiling(ctx, deps.Process, project, instanceType, gpuSummary.MaximumInstances, config.MaxGVTvCPUs); err != nil {
+		if len(planned) == 0 {
+			planned[instanceType] = 0
+		}
+		capacity, err := liveGVTCapacity(ctx, deps.Process, project, planned)
+		if err != nil {
+			return nil, err
+		}
+		if err := capacity.check(planned, config.MaxGVTvCPUs); err != nil {
 			return nil, err
 		}
 	}
@@ -265,6 +293,9 @@ func runLiveScenarioPreflight(ctx context.Context, config liveScenarioPreflightC
 			return nil, failLivePreflight("LVX cloud readiness", "run the frozen candidate's `lvx preflight --strict` and confirm automation role, identity, project account, and READY checks are present")
 		}
 	}
+	if config.RequireStagingQuota && !strings.Contains(candidateResult.Output, ec2quota.FamilyStandard.QuotaName()) {
+		return nil, failLivePreflight("EC2 quota", "confirm Standard vCPU demand for the CPU staging worker")
+	}
 	if gpuSummary.PendingGPUInstances > 0 && !strings.Contains(candidateResult.Output, ec2quota.FamilyGVT.QuotaName()) {
 		return nil, failLivePreflight("EC2 quota", "ensure pending GPU work is present in the plan, then run `lvx preflight --strict` and resolve the G and VT On-Demand vCPU quota row")
 	}
@@ -276,8 +307,8 @@ func runLiveScenarioPreflight(ctx context.Context, config liveScenarioPreflightC
 		{Name: "GPU ceiling", Detail: fmt.Sprintf("reviewed maximum is %d GPU instance(s)", config.MaxGPUInstances)},
 		{Name: "LVX cloud readiness", Detail: "operator session, automation role, account, and applicable quota checks are ready"},
 	}
-	if config.MaxGPUInstances > 0 {
-		checks = append(checks, livePreflightCheck{Name: "EC2 offering", Detail: instanceType + " is offered in the approved region"})
+	for typ := range planned {
+		checks = append(checks, livePreflightCheck{Name: "EC2 offering", Detail: typ + " is offered in the approved region"})
 	}
 	if config.ExpectedDNSZone != "" {
 		checks = append(checks, livePreflightCheck{Name: "DNS control", Detail: "operator confirmed access to the approved non-production zone"})
@@ -352,6 +383,22 @@ func validateLiveWorkspace(sourceRoot, projectDir, projectID, projectName string
 }
 
 func summarizeLiveGPUPlan(planProject plantypes.Project, stateProject state.Project, requiredInstanceType string) (liveGPUPlanSummary, error) {
+	return summarizeApprovedGPUPlan(planProject, stateProject, requiredInstanceType, nil)
+}
+
+func summarizeApprovedGPUPlan(planProject plantypes.Project, stateProject state.Project, requiredInstanceType string, builds map[string]string) (liveGPUPlanSummary, error) {
+	return summarizeCampaignGPUPlan(planProject, stateProject, requiredInstanceType, builds, "")
+}
+
+func summarizeCampaignGPUPlan(planProject plantypes.Project, stateProject state.Project, requiredInstanceType string, builds map[string]string, serving string) (liveGPUPlanSummary, error) {
+	if serving != "" {
+		if len(builds) != 1 || len(planProject.Services) != 1 || len(stateProject.Services) != 1 || planProject.Services[0].ID != serving || stateProject.Services[0].ID != serving || planProject.Services[0].OnDeploy != "" || stateProject.Services[0].Status != state.ServiceStatusActive || stateProject.ActiveDeployment != nil {
+			return liveGPUPlanSummary{}, fmt.Errorf("pipeline requires one unchanged active service")
+		}
+	} else if builds != nil && (len(builds) == 0 || len(planProject.Services)+len(stateProject.Services) != 0) {
+		return liveGPUPlanSummary{}, fmt.Errorf("build preflight requires only the approved images")
+	}
+	seen := make(map[string]bool)
 	stateImages := make(map[string]state.Image, len(stateProject.Images))
 	for _, image := range stateProject.Images {
 		stateImages[image.ID] = image
@@ -379,8 +426,16 @@ func summarizeLiveGPUPlan(planProject plantypes.Project, stateProject state.Proj
 			}
 			gpuCount = image.Resolved.GPU.Count
 		}
-		if instanceType != requiredInstanceType || gpuCount != 1 {
-			return summary, failLivePreflight("GPU plan", "use only the approved "+requiredInstanceType+" single-GPU image-build path for this row")
+		want := requiredInstanceType
+		if builds != nil {
+			want = builds[image.ID]
+			if want == "" || image.InstanceType != want || seen[image.ID] || image.OnDeploy != common.ActionCreate || present {
+				return summary, fmt.Errorf("unapproved or repeated pending campaign image")
+			}
+			seen[image.ID] = true
+		}
+		if instanceType != want || gpuCount != 1 {
+			return summary, failLivePreflight("GPU plan", "use only the approved "+want+" single-GPU image-build path for this row")
 		}
 		summary.ImageBuildWorkers++
 		summary.PendingGPUInstances++
@@ -414,6 +469,12 @@ func summarizeLiveGPUPlan(planProject plantypes.Project, stateProject state.Proj
 			summary.PendingGPUInstances += int(target.Max) - priorMax
 		}
 	}
+	if len(seen) != len(builds) {
+		return summary, fmt.Errorf("missing approved campaign build")
+	}
+	if serving != "" && (summary.ServiceInstances != 1 || summary.PendingGPUInstances != 1 || summary.ImageBuildWorkers != 1) {
+		return summary, fmt.Errorf("pipeline requires one running GPU and exactly one pending worker")
+	}
 	summary.MaximumInstances = summary.ImageBuildWorkers + summary.ServiceInstances
 	return summary, nil
 }
@@ -432,11 +493,39 @@ func checkLiveSourceClean(ctx context.Context, runner liveProcessRunner, sourceR
 // It conservatively adds the complete planned maximum to existing usage; this
 // can block a recheck while the project's own instances are already running.
 func checkLiveGVTvCPUCeiling(ctx context.Context, runner liveProcessRunner, project liveAWSProject, instanceType string, plannedInstances, ceiling int) error {
+	planned := map[string]int{instanceType: plannedInstances}
+	capacity, err := liveGVTCapacity(ctx, runner, project, planned)
+	if err != nil {
+		return err
+	}
+	return capacity.check(planned, ceiling)
+}
+
+type liveGVTUsage struct {
+	used  int
+	vcpus map[string]int
+}
+
+func (c liveGVTUsage) check(planned map[string]int, ceiling int) error {
+	total := c.used
+	for typ, count := range planned {
+		if c.vcpus[typ] <= 0 || count < 0 {
+			return fmt.Errorf("missing G/VT worker capacity")
+		}
+		total += c.vcpus[typ] * count
+	}
+	if total > ceiling {
+		return failLivePreflight("G/VT vCPU ceiling", fmt.Sprintf("account usage plus planned capacity exceeds the approved %d vCPU ceiling; reduce demand or wait for capacity to be released", ceiling))
+	}
+	return nil
+}
+
+func liveGVTCapacity(ctx context.Context, runner liveProcessRunner, project liveAWSProject, planned map[string]int) (liveGVTUsage, error) {
 	commonArgs := []string{"--region", project.Region, "--profile", project.Profile, "--output", "json", "--no-cli-pager"}
 	args := append([]string{"ec2", "describe-instances", "--filters", "Name=instance-state-name,Values=pending,running"}, commonArgs...)
 	output, err := runner.Run(ctx, "aws", args...)
 	if err != nil {
-		return failLivePreflight("G/VT vCPU ceiling", "check account-wide pending and running instances in the approved region and retry")
+		return liveGVTUsage{}, failLivePreflight("G/VT vCPU ceiling", "check account-wide pending and running instances in the approved region and retry")
 	}
 	var instances struct {
 		Reservations []struct {
@@ -446,13 +535,16 @@ func checkLiveGVTvCPUCeiling(ctx context.Context, runner liveProcessRunner, proj
 		} `json:"Reservations"`
 	}
 	if json.Unmarshal(output, &instances) != nil || instances.Reservations == nil {
-		return failLivePreflight("G/VT vCPU ceiling", "obtain a complete JSON instance inventory before launch")
+		return liveGVTUsage{}, failLivePreflight("G/VT vCPU ceiling", "obtain a complete JSON instance inventory before launch")
 	}
-	counts := map[string]int{instanceType: 0}
+	counts := map[string]int{}
+	for typ := range planned {
+		counts[typ] = 0
+	}
 	for _, reservation := range instances.Reservations {
 		for _, instance := range reservation.Instances {
 			if strings.TrimSpace(instance.InstanceType) == "" {
-				return failLivePreflight("G/VT vCPU ceiling", "resolve the instance with missing type metadata before launch")
+				return liveGVTUsage{}, failLivePreflight("G/VT vCPU ceiling", "resolve the instance with missing type metadata before launch")
 			}
 			family, ok := ec2quota.FamilyFromInstanceType(instance.InstanceType)
 			if !ok || family != ec2quota.FamilyGVT {
@@ -470,7 +562,7 @@ func checkLiveGVTvCPUCeiling(ctx context.Context, runner liveProcessRunner, proj
 	args = append(args, commonArgs...)
 	output, err = runner.Run(ctx, "aws", args...)
 	if err != nil {
-		return failLivePreflight("G/VT vCPU ceiling", "retrieve EC2 instance type metadata and retry")
+		return liveGVTUsage{}, failLivePreflight("G/VT vCPU ceiling", "retrieve EC2 instance type metadata and retry")
 	}
 	var metadata struct {
 		Types []struct {
@@ -481,23 +573,23 @@ func checkLiveGVTvCPUCeiling(ctx context.Context, runner liveProcessRunner, proj
 		} `json:"InstanceTypes"`
 	}
 	if json.Unmarshal(output, &metadata) != nil {
-		return failLivePreflight("G/VT vCPU ceiling", "retrieve valid EC2 instance type metadata and retry")
+		return liveGVTUsage{}, failLivePreflight("G/VT vCPU ceiling", "retrieve valid EC2 instance type metadata and retry")
 	}
 	vcpus := make(map[string]int, len(metadata.Types))
 	for _, info := range metadata.Types {
+		if _, exists := vcpus[info.InstanceType]; exists {
+			return liveGVTUsage{}, fmt.Errorf("duplicate EC2 type metadata")
+		}
 		vcpus[info.InstanceType] = info.VCPUInfo.DefaultVCPUs
 	}
 	usage := 0
 	for typ, count := range counts {
 		if vcpus[typ] <= 0 {
-			return failLivePreflight("G/VT vCPU ceiling", "resolve missing vCPU metadata for every running and planned G/VT type before launch")
+			return liveGVTUsage{}, failLivePreflight("G/VT vCPU ceiling", "resolve missing vCPU metadata for every running and planned G/VT type before launch")
 		}
 		usage += count * vcpus[typ]
 	}
-	if usage+plannedInstances*vcpus[instanceType] > ceiling {
-		return failLivePreflight("G/VT vCPU ceiling", fmt.Sprintf("account usage plus planned capacity exceeds the approved %d vCPU ceiling; reduce demand or wait for capacity to be released", ceiling))
-	}
-	return nil
+	return liveGVTUsage{usage, vcpus}, nil
 }
 
 func checkLiveInstanceTypeOffering(ctx context.Context, runner liveProcessRunner, profile, region, instanceType string) error {

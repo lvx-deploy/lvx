@@ -353,6 +353,17 @@ type generatorCell struct {
 }
 
 func validateGeneratorOutput(data []byte, region, tokenizerRepo, revision string, versions ...string) error {
+	return validateGeneratorSelection(data, region, tokenizerRepo, revision, -1, versions...)
+}
+
+func validateGeneratorSelection(data []byte, region, tokenizerRepo, revision string, index int, versions ...string) error {
+	want := benchmarkCases
+	if index < -1 || index >= len(want) {
+		return fmt.Errorf("invalid measurement index")
+	}
+	if index >= 0 {
+		want = want[index : index+1]
+	}
 	expectedVersion := "5.22.0"
 	expectedBackend := "transformers"
 	if len(versions) > 0 {
@@ -379,14 +390,13 @@ func validateGeneratorOutput(data []byte, region, tokenizerRepo, revision string
 	}
 	d := json.NewDecoder(bytes.NewReader(data))
 	d.DisallowUnknownFields()
-	if err := d.Decode(&result); err != nil || result.Generator.Region != region || result.Generator.InstanceType != "c6i.large" || result.TokenizerRepo != tokenizerRepo || result.TokenizerRevision != revision || result.TokenizerBackend != expectedBackend || result.TransformersVersion != expectedVersion || result.Warmup != 5 || result.Samples != 30 || len(result.Cells) != 5 {
+	if err := d.Decode(&result); err != nil || result.Generator.Region != region || result.Generator.InstanceType != "c6i.large" || result.TokenizerRepo != tokenizerRepo || result.TokenizerRevision != revision || result.TokenizerBackend != expectedBackend || result.TransformersVersion != expectedVersion || result.Warmup != 5 || result.Samples != 30 || len(result.Cells) != len(want) {
 		return fmt.Errorf("measurement output identity or schema invalid")
 	}
 	var trailing any
 	if err := d.Decode(&trailing); err != io.EOF {
 		return fmt.Errorf("measurement output contains trailing data")
 	}
-	want := [][2]int{{512, 1}, {512, 4}, {512, 8}, {4096, 1}, {4096, 4}}
 	allowed := map[string]bool{"http_error": true, "request_error": true, "response_too_large": true, "invalid_stream": true, "incomplete_stream": true, "missing_usage": true, "tokenizer_mismatch": true, "invalid_usage": true, "missing_finish_reason": true, "cancelled_cell_timeout": true, "warmup_or_tokenizer_failure": true, "prompt_construction_failure": true, "warmup_timeout": true, "warmup_http_error": true, "warmup_request_error": true, "warmup_response_too_large": true, "warmup_invalid_stream": true, "warmup_incomplete_stream": true, "warmup_missing_usage": true, "warmup_tokenizer_mismatch": true, "warmup_invalid_usage": true, "warmup_missing_finish_reason": true}
 	for i, cell := range result.Cells {
 		if cell.TargetInputTokens != want[i][0] || cell.Concurrency != want[i][1] || cell.MaxOutputTokens != 256 || cell.Requests < 0 || cell.Requests > 30 || cell.Successes < 0 || cell.Successes > cell.Requests || cell.EarlyEOS < 0 || cell.EarlyEOS > cell.Successes {
@@ -420,7 +430,114 @@ func workloadGeneratorInstallCommand(backend string, campaign workloadCampaign) 
 
 // The only secret is retrieved inside the instance from the service's existing
 // scoped role. It is never placed in an SSM command, CLI argument, or evidence.
-func (g *workloadGenerator) measure(ctx context.Context, instance, scriptPath, endpoint, model, tokenizerRepo, revision, secretARN, hfSecretARN string, disableThinking bool, backend string, campaign workloadCampaign) ([]byte, error) {
+// Run identifies the generator's random EC2 ownership tag. Command is the
+// receipt of the one SSM invocation we may poll. Neither grants AWS access.
+type benchmarkProgress struct {
+	Run, Instance, Command string
+	Submitting             bool
+	Cells                  []json.RawMessage
+}
+
+func (b benchmarkProgress) Complete() bool { return len(b.Cells) == len(benchmarkCases) }
+func (b benchmarkProgress) validate() error {
+	if len(b.Cells) > len(benchmarkCases) || (b.Run == "" && (!b.Complete() || b.Instance != "")) || (b.Run != "" && !generatorRunID.MatchString(b.Run)) || (b.Instance != "" && !liveInstancePattern.MatchString(b.Instance)) || ((b.Command != "" || b.Submitting) && (b.Instance == "" || b.Complete())) || (b.Command != "" && (b.Submitting || !liveSSMCommand.MatchString(b.Command))) {
+		return fmt.Errorf("invalid benchmark receipt")
+	}
+	return nil
+}
+
+var liveSSMCommand = regexp.MustCompile("^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$")
+var benchmarkCases = [][2]int{{512, 1}, {512, 4}, {512, 8}, {4096, 1}, {4096, 4}}
+
+func (b benchmarkProgress) checkCells(region string, spec workloadMatrixSpec) error {
+	if err := b.validate(); err != nil {
+		return err
+	}
+	for i, data := range b.Cells {
+		if err := validateGeneratorSelection(data, region, spec.Row.Model, spec.Revision, i, spec.Campaign.Transformers, spec.Row.TokenizerBackend); err != nil {
+			return err
+		}
+		var v struct{ Cells []generatorCell }
+		if json.Unmarshal(data, &v) != nil || len(v.Cells) != 1 || v.Cells[0].Successes != 30 || len(v.Cells[0].Failures) != 0 {
+			return fmt.Errorf("cannot resume an unsuccessful benchmark cell")
+		}
+	}
+	return nil
+}
+
+func (b benchmarkProgress) combine(region string, spec workloadMatrixSpec) ([]byte, error) {
+	if !b.Complete() {
+		return nil, fmt.Errorf("incomplete benchmark")
+	}
+	if err := b.checkCells(region, spec); err != nil {
+		return nil, err
+	}
+	var doc map[string]json.RawMessage
+	var cells []json.RawMessage
+	for _, data := range b.Cells {
+		var part struct{ Cells []json.RawMessage }
+		if json.Unmarshal(data, &part) != nil || json.Unmarshal(data, &doc) != nil {
+			return nil, fmt.Errorf("invalid measurement")
+		}
+		cells = append(cells, part.Cells[0])
+	}
+	doc["cells"], _ = json.Marshal(cells)
+	data, err := json.Marshal(doc)
+	if err != nil {
+		return nil, err
+	}
+	return data, validateGeneratorOutput(data, region, spec.Row.Model, spec.Revision, spec.Campaign.Transformers, spec.Row.TokenizerBackend)
+}
+
+func (c *sharedWorkloadProject) saveBenchmark(b benchmarkProgress) error {
+	if c.active == nil {
+		return fmt.Errorf("measurement requires a verified service")
+	}
+	a := *c.active
+	a.Benchmark = &b
+	return c.saveActive(saveService, &a)
+}
+
+func (g *workloadGenerator) measure(ctx context.Context, instance, scriptPath, endpoint, model, secretARN, hfSecretARN string, spec workloadMatrixSpec, shared *sharedWorkloadProject) ([]byte, error) {
+	if shared == nil {
+		return g.measureCell(ctx, instance, scriptPath, endpoint, model, secretARN, hfSecretARN, spec, nil, nil)
+	}
+	b := *shared.active.Benchmark
+	if err := b.checkCells(g.scope.Region, spec); err != nil {
+		return nil, err
+	}
+	for !b.Complete() {
+		data, err := g.measureCell(ctx, instance, scriptPath, endpoint, model, secretARN, hfSecretARN, spec, &b, shared)
+		if err != nil {
+			return data, err
+		}
+		b.Cells = append(b.Cells, json.RawMessage(data))
+		b.Command = ""
+		if err := b.checkCells(g.scope.Region, spec); err != nil {
+			return nil, err
+		}
+		if err := shared.saveBenchmark(b); err != nil {
+			return nil, err
+		}
+		if err := recoveryEvent(shared.dir, fmt.Sprintf("benchmark cell %d", len(b.Cells)), "PASS"); err != nil {
+			return nil, err
+		}
+	}
+	return b.combine(g.scope.Region, spec)
+}
+
+func (g *workloadGenerator) measureCell(ctx context.Context, instance, scriptPath, endpoint, model, secretARN, hfSecretARN string, spec workloadMatrixSpec, b *benchmarkProgress, shared *sharedWorkloadProject) ([]byte, error) {
+	tokenizerRepo, revision, disableThinking, backend, campaign := spec.Row.Model, spec.Revision, spec.Row.DisableThinking, spec.Row.TokenizerBackend, spec.Campaign
+	index := -1
+	if b != nil {
+		index = len(b.Cells)
+		if b.Submitting {
+			return nil, fmt.Errorf("uncertain SSM submission")
+		}
+		if b.Command != "" {
+			return g.pollCell(ctx, instance, b.Command, spec, index, shared.holdActive)
+		}
+	}
 	if !liveInstancePattern.MatchString(instance) || !workloadRevisionPattern.MatchString(revision) || !strings.HasPrefix(secretARN, "arn:aws:secretsmanager:"+g.scope.Region+":"+g.account+":secret:"+defaults.ProjectKeySecretName(g.scope.ProjectID, "")) {
 		return nil, fmt.Errorf("invalid generator measurement identity")
 	}
@@ -442,7 +559,14 @@ func (g *workloadGenerator) measure(ctx context.Context, instance, scriptPath, e
 	if !disableThinking {
 		command += " --standard-chat"
 	}
-	commands = append(commands, "base64 -d /tmp/lvx-qualification/source.b64 > /tmp/lvx-qualification/measure.py", "dnf install -y python3.11 python3.11-pip >/tmp/lvx-qualification/install.log 2>&1", "python3.11 -m venv /tmp/lvx-qualification/venv", workloadGeneratorInstallCommand(backend, campaign), "export OPENAI_API_KEY=\"$(aws secretsmanager get-secret-value --region "+workloadShellQuote(g.scope.Region)+" --secret-id "+workloadShellQuote(secretARN)+" --query SecretString --output text)\"")
+	commands = append(commands, "base64 -d /tmp/lvx-qualification/source.b64 > /tmp/lvx-qualification/measure.py", "dnf install -y python3.11 python3.11-pip >/tmp/lvx-qualification/install.log 2>&1", "python3.11 -m venv /tmp/lvx-qualification/venv", workloadGeneratorInstallCommand(backend, campaign))
+	if index > 0 {
+		commands = commands[:2]
+	}
+	commands = append(commands, "export OPENAI_API_KEY=\"$(aws secretsmanager get-secret-value --region "+workloadShellQuote(g.scope.Region)+" --secret-id "+workloadShellQuote(secretARN)+" --query SecretString --output text)\"")
+	if index >= 0 {
+		command += fmt.Sprintf(" --cell %d", index)
+	}
 	if hfSecretARN != "" {
 		commands = append(commands, "export HF_TOKEN=\"$(aws secretsmanager get-secret-value --region "+workloadShellQuote(g.scope.Region)+" --secret-id "+workloadShellQuote(hfSecretARN)+" --query SecretString --output text)\"")
 	}
@@ -450,6 +574,9 @@ func (g *workloadGenerator) measure(ctx context.Context, instance, scriptPath, e
 	params, _ := json.Marshal(map[string]any{"commands": commands, "executionTimeout": []string{"7200"}})
 	for {
 		out, err := g.aws(ctx, "ssm", "describe-instance-information", "--filters", "Key=InstanceIds,Values="+instance)
+		if shared != nil && shared.holdActive && expiredAWSRead(err) {
+			return nil, errActiveExpired
+		}
 		var info struct {
 			InstanceInformationList []struct{ InstanceID, PingStatus string }
 		}
@@ -462,20 +589,45 @@ func (g *workloadGenerator) measure(ctx context.Context, instance, scriptPath, e
 		case <-time.After(10 * time.Second):
 		}
 	}
+	if b != nil {
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
+		b.Submitting = true
+		if err := shared.saveBenchmark(*b); err != nil {
+			return nil, err
+		}
+	}
 	out, err := g.aws(ctx, "ssm", "send-command", "--instance-ids", instance, "--document-name", "AWS-RunShellScript", "--parameters", string(params), "--timeout-seconds", "600")
 	var sent struct{ Command struct{ CommandID string } }
-	if err != nil || json.Unmarshal(out, &sent) != nil || sent.Command.CommandID == "" {
+	if err != nil || json.Unmarshal(out, &sent) != nil || !liveSSMCommand.MatchString(sent.Command.CommandID) {
 		return nil, fmt.Errorf("generator command submission not confirmed")
 	}
 	commandID := sent.Command.CommandID
+	if b != nil {
+		b.Command, b.Submitting = commandID, false
+		if err := shared.saveBenchmark(*b); err != nil {
+			return nil, err
+		}
+	}
+	return g.pollCell(ctx, instance, commandID, spec, index, shared != nil && shared.holdActive)
+}
+
+func (g *workloadGenerator) pollCell(ctx context.Context, instance, commandID string, spec workloadMatrixSpec, index int, hold bool) ([]byte, error) {
 	for {
 		out, err := g.aws(ctx, "ssm", "get-command-invocation", "--instance-id", instance, "--command-id", commandID)
-		var result struct{ Status, StandardOutputContent string }
+		if hold && expiredAWSRead(err) {
+			return nil, errActiveExpired
+		}
+		var result struct{ Status, StandardOutputContent, CommandId, InstanceId string }
 		if err == nil && json.Unmarshal(out, &result) == nil {
+			if index >= 0 && (result.InstanceId != instance || result.CommandId != commandID) {
+				return nil, fmt.Errorf("benchmark invocation identity changed")
+			}
 			switch result.Status {
 			case "Success", "Failed", "TimedOut", "Cancelled":
 				data := []byte(result.StandardOutputContent)
-				if err := validateGeneratorOutput(data, g.scope.Region, tokenizerRepo, revision, campaign.Transformers, backend); err != nil {
+				if err := validateGeneratorSelection(data, g.scope.Region, spec.Row.Model, spec.Revision, index, spec.Campaign.Transformers, spec.Row.TokenizerBackend); err != nil {
 					return nil, err
 				}
 				if result.Status != "Success" {
