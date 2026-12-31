@@ -348,12 +348,26 @@ pnpm test
 pnpm build
 ```
 
+#### Propose a website update
+
+[Propose website docs](.github/workflows/website-docs.yml) runs when public guides change on `main`.
+It pins the latest guide commit in the website’s `docs-source.json` and opens or updates one pull
+request. The first run also picks up unpublished guides. No CLI tag is required.
+
+- **Setup.** In the CLI repository, set the Actions secret `WEBSITE_DOCS_TOKEN` to a fine-grained
+  token owned by `lvx-deploy` with access only to `lvx-deploy/lvxdeploy.com`. Grant read and write
+  access to **Contents** and **Pull requests**. Renew the secret before the token expires.
+- **Review.** Check the linked CLI comparison and the website build. Later guide changes update the
+  same PR until it merges. Wait to merge if the guides describe unreleased behavior.
+- **Recovery.** Run the workflow manually on `main` to preview the selected commit. Select **Open or
+  update the website pull request** to apply it. Reserve the website branch `automation/cli-docs`
+  for the workflow. It replaces its own pin commit on the latest website `main` and stops if it
+  finds unrelated edits. Make guide corrections in the CLI repository.
+
 #### Verify the published source
 
-1. Push the reviewed CLI commit, then set `ref` in the website's `docs-source.json` to its full
-   commit SHA. For the first public build, set `repository` to
-   `https://github.com/lvx-deploy/lvx.git` and `browserUrl` to `https://github.com/lvx-deploy/lvx`
-   in the same change.
+1. Check the website PR’s `docs-source.json` against the reviewed CLI commit. For a manual update,
+   set `ref` to the full public CLI commit SHA in a website branch.
 2. Run `pnpm test` and `pnpm build:release` in the website checkout to verify the pinned remote
    source.
 3. Check the affected pages and sidebar before submitting the website change. Keep generated copies

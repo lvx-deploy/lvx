@@ -1,0 +1,45 @@
+name: Propose website docs
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - 'docs/index.md'
+      - 'docs/README.md'
+      - 'docs/[0-9]+-*/**'
+      # Catch up on existing guide changes when this workflow lands.
+      - '.github/workflows/website-docs.yml'
+  workflow_dispatch:
+    inputs:
+      publish:
+        description: Open or update the website pull request
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+concurrency:
+  group: website-docs
+  cancel-in-progress: false
+
+jobs:
+  propose:
+    if: github.repository == 'lvx-deploy/lvx' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          # An old run may be retried after newer guides have merged.
+          ref: main
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Preview the documentation update
+        if: github.event_name == 'workflow_dispatch' && !inputs.publish
+        run: python3 scripts/website_docs.py
+      - name: Propose the documentation update
+        if: github.event_name == 'push' || inputs.publish
+        env:
+          GH_TOKEN: ${{ secrets.WEBSITE_DOCS_TOKEN }}
+        run: python3 scripts/website_docs.py --publish
