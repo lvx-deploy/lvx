@@ -139,7 +139,7 @@ in the [release test evidence](../../qualification/README.md).
 
 ## Current limitations
 
-The v0.1 inference contract excludes the following configurations.
+LVX Deploy currently excludes the following configurations.
 
 - **Providers** other than AWS
 - **Runtimes** other than vLLM, including vLLM-Omni
