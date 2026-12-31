@@ -56,16 +56,73 @@ func TestBuiltInFixNoticeAndExplicitOverride(t *testing.T) {
 			t.Fatalf("override ignored: %+v", got)
 		}
 	}
-	candidate := target
-	candidate.Tag = "v0.36.0"
-	candidate.Digest = "sha256:690e6f539ad5745f0637f6eb0aff180733778e80c3a15fbed66952b131456aa2"
-	if got, err := o.settingsForAdd(t.Context(), candidate); err != nil || len(got.RuntimeArgs) != 0 || len(o.appliedFixes) != 0 {
-		t.Fatalf("candidate inherited the 0.34.0 scheduler fix: %+v, %v", got, err)
-	}
 	for _, instance := range []string{"g5.xlarge", "g6.xlarge", "g6e.2xlarge"} {
 		target.InstanceType = instance
 		if got, err := o.settingsForAdd(t.Context(), target); err != nil || len(got.RuntimeArgs) != 0 || len(o.appliedFixes) != 0 {
 			t.Fatalf("unproven fix on %s: %+v", instance, got)
+		}
+	}
+}
+
+func TestCandidateSchedulerLimit(t *testing.T) {
+	t.Setenv("LVX_COMMUNITY_OFFLINE", "1")
+	t.Setenv("HOME", t.TempDir())
+	target := catalog.InferenceTarget{
+		RepoID: "Qwen/Qwen3.5-9B", Revision: "c202236235762e1c871ad0ccb60c8ee5ba337b9a",
+		Runtime: plan.RuntimeTypeVLLM, Tag: "v0.36.0", Digest: "sha256:690e6f539ad5745f0637f6eb0aff180733778e80c3a15fbed66952b131456aa2",
+		InstanceType: "g6.2xlarge",
+	}
+	for _, tc := range []struct {
+		name         string
+		args, remove []string
+		want         string
+		automatic    bool
+	}{
+		{"automatic", nil, nil, "128", true},
+		{"override", []string{"max-num-seqs=64"}, nil, "64", false},
+		{"explicit cap", []string{"max-num-seqs=128"}, nil, "128", false},
+		{"removed", nil, []string{"max-num-seqs"}, "", false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			o := ImageAddOptions{RuntimeArgs: append([]string{"max-model-len=8192"}, tc.args...), RemoveRuntimeArgs: tc.remove}
+			o.Yes = true
+			got, err := o.settingsForAdd(t.Context(), target)
+			want := common.RuntimeArgs{"max-model-len": "8192"}
+			if tc.want != "" {
+				want["max-num-seqs"] = tc.want
+			}
+			if err != nil || !maps.Equal(got.RuntimeArgs, want) {
+				t.Fatalf("settings = %+v, err = %v", got, err)
+			}
+			if tc.automatic {
+				if len(o.appliedFixes) != 1 || o.appliedFixes[0] != "Community catalog • --runtime-arg max-num-seqs=128" {
+					t.Fatalf("missing automatic limit notice: %v", o.appliedFixes)
+				}
+			} else if len(o.appliedFixes) != 0 {
+				t.Fatalf("claimed manual setting as automatic: %v", o.appliedFixes)
+			}
+			resolved := plan.ImageResolution{Fingerprint: "base"}
+			if err := applyInference(&resolved, got); err != nil || !maps.Equal(resolved.Inference.RuntimeArgs, want) || resolved.Fingerprint == "base" {
+				t.Fatalf("resolved settings = %+v, err = %v", resolved, err)
+			}
+		})
+	}
+	for name, change := range map[string]func(*catalog.InferenceTarget){
+		"model":    func(v *catalog.InferenceTarget) { v.RepoID = "Qwen/Qwen3.5-4B" },
+		"revision": func(v *catalog.InferenceTarget) { v.Revision = strings.Repeat("1", 40) },
+		"runtime":  func(v *catalog.InferenceTarget) { v.Runtime = "other" },
+		"tag":      func(v *catalog.InferenceTarget) { v.Tag = "v0.37.0" },
+		"digest":   func(v *catalog.InferenceTarget) { v.Digest = "sha256:" + strings.Repeat("1", 64) },
+		"G5":       func(v *catalog.InferenceTarget) { v.InstanceType = "g5.2xlarge" },
+		"other L4": func(v *catalog.InferenceTarget) { v.InstanceType = "g6.xlarge" },
+	} {
+		other := target
+		change(&other)
+		o := ImageAddOptions{RuntimeArgs: []string{"max-model-len=8192"}}
+		o.Yes = true
+		got, err := o.settingsForAdd(t.Context(), other)
+		if err != nil || len(o.appliedFixes) != 0 || !maps.Equal(got.RuntimeArgs, common.RuntimeArgs{"max-model-len": "8192"}) {
+			t.Errorf("%s: unexpected fix %+v, err = %v", name, got, err)
 		}
 	}
 }

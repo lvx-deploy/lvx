@@ -1,21 +1,25 @@
 # vLLM 0.36.0 qualification
 
-**December 29, 2026 · Full qualification recommended.** Promotion decision **PENDING**. AWS
-qualification **INCOMPLETE**. The [T4 regression](#aws-t4-regression) passed. The
-[first G5/G6 pilot](#aws-g5-and-g6-pilot) built both images but stopped at the project audit.
-[EC2 capacity blocked the retry](#g5-and-g6-capacity-retry). In [Ohio](#ohio-g5-and-g6-pilot), G5
-passed. G6 reached the work deadline during measurement. The [G6 retry](#ohio-g6-retry) lost AWS
-access before service testing. Cleanup passed after sign-in. The
+**December 30, 2026 · All eight AWS configurations passed across the revisions below.** Promotion
+decision **[APPROVED for new images](#default-selection)**. The [T4 regression](#aws-t4-regression)
+passed. The [first G5/G6 pilot](#aws-g5-and-g6-pilot) built both images but stopped at the project
+audit. [EC2 capacity blocked the retry](#g5-and-g6-capacity-retry). In
+[Ohio](#ohio-g5-and-g6-pilot), G5 passed. G6 reached the work deadline during measurement. The
+[G6 retry](#ohio-g6-retry) lost AWS access before service testing. Cleanup passed after sign-in. The
 [next Ohio run](#ohio-g6-completion) passed G6, including measurement, two-instance overlap and
 cleanup. The [Qwen 4B and Ministral run](#ohio-qwen-4b-and-ministral) built both images, then a
 runner error blocked Qwen overlap before the Ministral service ran.
 [Ohio capacity blocked the retry](#ohio-qwen-4b-and-ministral-capacity-retry) before either worker
 launched. [Northern Virginia](#northern-virginia-qwen-4b-and-ministral) passed both rows and final
 cleanup. [A partial launch in Virginia](#northern-virginia-partial-image-launch) blocked the next
-batch when EC2 could not supply the Gemma worker. **Five of eight configurations have passed**
-across the recorded revisions.
+batch when EC2 could not supply the Gemma worker. The
+[supervised retry](#northern-virginia-supervised-campaign) passed Gemma, Qwen 27B and Llama after
+recovery from an SSO interruption. Independent review confirmed cleanup. A separate
+[L4 diagnostic](#qwen-9b-scheduler-on-l4) failed during engine startup without the explicit sequence
+limit. The cause remains open. A fresh image automatically applied the 128-sequence limit and passed
+[all ten verification checks](#promotion-review), including cleanup.
 
-The recommended default remains `vllm@v0.34.0`. Two stable releases have shipped since that default.
+The recommended default for new images changed from `vllm@v0.34.0` to `vllm@v0.36.0`.
 [The 0.36.0 review](https://github.com/lvx-deploy/lvx/issues/8) includes changes from
 [0.35.0](https://github.com/lvx-deploy/lvx/issues/7), which we deferred for separate GPU testing.
 
@@ -25,8 +29,8 @@ Tested the CLI source at
 [`8b65479`](https://github.com/lvx-deploy/lvx/commit/8b654792d37e90f5fe2a86187aad3a0fa362e1a7) with
 local documentation edits. The
 [candidate preparation command](../runbook.md#prepare-a-candidate-locally) copied the
-[0.34.0 campaign](../campaigns/vllm-0.34.0.json), changing only the
-campaign ID, runtime tag and digest. A second preparation reproduced the draft byte for byte.
+[0.34.0 campaign](../campaigns/vllm-0.34.0.json), changing only the campaign ID, runtime tag and
+digest. A second preparation reproduced the draft byte for byte.
 
 - Image `docker.io/vllm/vllm-openai:v0.36.0` at
   `sha256:690e6f539ad5745f0637f6eb0aff180733778e80c3a15fbed66952b131456aa2`.
@@ -57,11 +61,11 @@ chat, streaming, reasoning, media rejection and usage privacy. No test ran the v
 
 The initial recommendation was **Investigate** because six rows failed. Candidate
 `1cb0381c090c28be5c09cc924ea27277b78fbd49` added the exact rules and tracked the
-[unchanged draft](../campaigns/vllm-0.36.0.json). On that clean
-revision, build, vet and the full offline suite passed. All eight rows passed on each runtime,
-including the generated container arguments and pinned image reference. Tests also checked that the
-CLI warns on 0.36.0, unknown versions stay blocked for these architectures, and a simulated stream
-can return reasoning and answer text in separate chunks.
+[unchanged draft](../campaigns/vllm-0.36.0.json). On that clean revision, build, vet and the full
+offline suite passed. All eight rows passed on each runtime, including the generated container
+arguments and pinned image reference. Tests also checked that the CLI warns on 0.36.0, unknown
+versions stay blocked for these architectures, and a simulated stream can return reasoning and
+answer text in separate chunks.
 
 Development builds from that revision, using Go 1.27.5, had the following SHA-256 hashes.
 
@@ -75,8 +79,8 @@ Neither offline binary was deployed. The live run used the separate build below.
 **December 27, 2026 · PASS.** All 15 steps passed on the first run in `us-east-1`. Candidate
 `da253c50c398748b0b1849ff955523cc98ec03fc` adds only the offline findings to `1cb0381`. The clean
 build, vet, offline suite and strict AWS preflight passed. The harness verified the
-[tracked campaign](../campaigns/vllm-0.36.0.json) against the same
-manifest and runtime digests recorded above.
+[tracked campaign](../campaigns/vllm-0.36.0.json) against the same manifest and runtime digests
+recorded above.
 
 - CLI SHA-256 was `434fd1e6db43a31bf3a7828edd5d52bc0e916e3358c782d0f7c2f0c676af1eac`.
 - Linux AMD64 `lvx-auth` SHA-256 was
@@ -175,10 +179,10 @@ The private log review found no flagged credentials or inference payloads.
 ### Ohio G5 and G6 pilot
 
 **December 27, 2026 · G5 PASS, G6 BLOCKED.** Candidate `d48a7fb1c3f4468c37ad844e0ee1a3e71bb92204`
-used the same tracked [manifest](../campaigns/vllm-0.36.0.json), vLLM
-0.36.0 digest, Qwen3.5-9B revision, 8,192-token context and 128 sequences as the Virginia retry. The
+used the same tracked [manifest](../campaigns/vllm-0.36.0.json), vLLM 0.36.0 digest, Qwen3.5-9B
+revision, 8,192-token context and 128 sequences as the Virginia retry. The
 [T4 regression](#aws-t4-regression) covers lifecycle checks on its original revision. Maintainer
-review and runtime promotion remain **PENDING**.
+review and runtime promotion were pending at this stage.
 
 - CLI SHA-256 was `5a8270b07ea9e06464c8caf1f21601231fc9057eb44cc21d6941abd0a5936d2a`.
 - Linux AMD64 `lvx-auth` SHA-256 was
@@ -239,7 +243,7 @@ frozen candidate. They cannot recover an expired work deadline or deleted images
 [Ohio pilot](#ohio-g5-and-g6-pilot). The only selected row was `general-g6` on `g6.2xlarge` with the
 same Qwen3.5-9B revision, 8,192-token context and 128 sequences. The frozen build, vet and offline
 tests passed. The earlier T4 result covers lifecycle checks on its own revision. Review and
-promotion remain pending.
+promotion were pending at this stage.
 
 - CLI SHA-256 was `505173c3756bdd97512fb89366af7350d56474cc1e9de6c8744e8da681af6618`.
 - Linux AMD64 `lvx-auth` SHA-256 was
@@ -273,11 +277,10 @@ This confirmed cleanup only. The G6 service remains untested on this revision.
 
 **December 28, 2026 · PASS.** Candidate `d0e01a2a46bfd9e69d8b58a209a6391053555a1c` passed all 12
 checks for `general-g6`. The frozen build, vet and offline suite passed. This run used the
-[tracked manifest](../campaigns/vllm-0.36.0.json) and the same vLLM
-0.36.0 digest and Qwen3.5-9B revision as the [Ohio pilot](#ohio-g5-and-g6-pilot). Both build and
-service used `g6.2xlarge`. The service used BF16, an 8,192-token context and 128 sequences. The
-[T4 regression](#aws-t4-regression) covers worker recovery on its original revision. Maintainer
-review and promotion remain **PENDING**.
+[tracked manifest](../campaigns/vllm-0.36.0.json) and the same vLLM 0.36.0 digest and Qwen3.5-9B
+revision as the [Ohio pilot](#ohio-g5-and-g6-pilot). Both build and service used `g6.2xlarge`. The
+service used BF16, an 8,192-token context and 128 sequences. The [T4 regression](#aws-t4-regression)
+covers worker recovery on its original revision. Review was pending at this stage.
 
 - CLI SHA-256 was `ed22d889ae4b62819d655e28462806b3518474250a36eb04efb93f21e63b8c68`.
 - Linux AMD64 `lvx-auth` SHA-256 was
@@ -359,11 +362,10 @@ and ended before the 256-token limit. These results cover one instance only.
 
 **Overlap FAIL.** After 3m 42s, the runner rejected the second-instance checkpoint. LVX Deploy had
 included the expected `auth_manifest` reconciliation alongside the service update in its
-[deployment scope](../../internal/deploy/deployment_timer.go). The checkpoint guard allowed only
-the service. Both instances had launched, but the runner did not establish second-instance
-readiness, inference at two instances, scale-down or restoration of `AZRebalance`. The row reset
-failed after 6s because deployment was still in progress. The row took 56m 12s. **Ministral service
-NOT RUN.**
+[deployment scope](../../internal/deploy/deployment_timer.go). The checkpoint guard allowed only the
+service. Both instances had launched, but the runner did not establish second-instance readiness,
+inference at two instances, scale-down or restoration of `AZRebalance`. The row reset failed after
+6s because deployment was still in progress. The row took 56m 12s. **Ministral service NOT RUN.**
 
 Offline replay reproduced the checkpoint rejection. The corrected guard accepted the captured scope
 and required the exact authentication operation alongside a matching serving operation. Tests
@@ -419,15 +421,14 @@ the tested revision and still needs live verification.
 ### Northern Virginia Qwen 4B and Ministral
 
 **December 29, 2026 UTC · PASS.** Candidate `d9188b4264b1a9d787f11115ee799dc16e0cc806` passed the
-offline suite, build, vet and live preflight. Maintainer review and promotion remain **PENDING**.
-The [T4 regression](#aws-t4-regression) covers the separate lifecycle tests on its original
-revision.
+offline suite, build, vet and live preflight. Review was pending at this stage. The
+[T4 regression](#aws-t4-regression) covers the separate lifecycle tests on its original revision.
 
 - CLI SHA-256 was `86608a9fd94c13f7323508a22600ba516c5b713f79c511a2316ff3acd6ad0051`.
 - Linux AMD64 `lvx-auth` SHA-256 was
   `bc4d385f870cdf91e5988027f0f88263ff522f17a18eaa8893ef69b9b5a6b5b4`.
-- The [0.36.0 manifest](../campaigns/vllm-0.36.0.json) retained
-  SHA-256 `0062245b117ec4e292696a5c35b6e694ba893ea1ce895ea300b8f2f9a94b4d11`, the
+- The [0.36.0 manifest](../campaigns/vllm-0.36.0.json) retained SHA-256
+  `0062245b117ec4e292696a5c35b6e694ba893ea1ce895ea300b8f2f9a94b4d11`, the
   [Ohio model revisions](#ohio-qwen-4b-and-ministral) and vLLM `v0.36.0` digest
   `sha256:690e6f539ad5745f0637f6eb0aff180733778e80c3a15fbed66952b131456aa2`.
 - One project used four zones in `us-east-1`, two concurrent image workers, then sequential service
@@ -488,55 +489,266 @@ private scan flagged no credentials or inference payloads.
 
 ### Northern Virginia partial image launch
 
-**December 29, 2026 UTC · BLOCKED.** Candidate
-`5972ec47669b5fde052ff2be3fe99ada7a56e131` selected `large,gemma,llama` with automatic scheduling.
-The [manifest](../campaigns/vllm-0.36.0.json) and runtime digest
-matched the [previous Virginia run](#northern-virginia-qwen-4b-and-ministral). Earlier passes
-remain on their original revisions. The production code and model pins were unchanged.
+**December 29, 2026 UTC · BLOCKED.** Candidate `5972ec47669b5fde052ff2be3fe99ada7a56e131` selected
+`large,gemma,llama` with automatic scheduling. The [manifest](../campaigns/vllm-0.36.0.json) and
+runtime digest matched the [previous Virginia run](#northern-virginia-qwen-4b-and-ministral).
+Earlier passes remain on their original revisions. The production code and model pins were
+unchanged.
 
 - CLI SHA-256 was `2a57e08b0424b9cdda2fc6ede5677e0b6bed7aa21b15908dfed1df2a87ccd321`.
 - Linux AMD64 `lvx-auth` SHA-256 was
   `33e468570ba38953bf16550c4ead3ba32d35da9153f0c58485f27c311e63d849`.
 
 Offline checks, CLI and SDK identity, Docker digest and pinned weight access checks passed,
-including gated Llama access. All four selected zones in `us-east-1` offered the required types.
-The account had 64 G/VT vCPUs and none in use at preflight. The approved peak was two GPUs and
-32 G/VT vCPUs. This run had no overall deadline or spending ceiling. Planning allowances were
-$8 per hour, $20 fixed and $20 for two cleanup hours. Actual charges are unknown.
+including gated Llama access. All four selected zones in `us-east-1` offered the required types. The
+account had 64 G/VT vCPUs and none in use at preflight. The approved peak was two GPUs and 32 G/VT
+vCPUs. This run had no overall deadline or spending ceiling. Planning allowances were $8 per hour,
+$20 fixed and $20 for two cleanup hours. Actual charges are unknown.
 
-**Network PASS. Image batch BLOCKED.** Network setup took 4m 17s. The first batch stopped after
-2m 06s. EC2 launched the `g6e.4xlarge` Qwen worker but returned `InsufficientInstanceCapacity`
-for the `g6e.2xlarge` Gemma worker across all four public subnets. The runner could not verify
-an unlaunched batch, so neither the capacity retries nor the idle pause applied. It initiated
-cleanup. Neither image completed. The Llama build and all three service tests were `NOT RUN`.
-This attempt produced no evidence about model startup or vLLM compatibility.
+**Network PASS. Image batch BLOCKED.** Network setup took 4m 17s. The first batch stopped after 2m
+06s. EC2 launched the `g6e.4xlarge` Qwen worker but returned `InsufficientInstanceCapacity` for the
+`g6e.2xlarge` Gemma worker across all four public subnets. The runner could not verify an unlaunched
+batch, so neither the capacity retries nor the idle pause applied. It initiated cleanup. Neither
+image completed. The Llama build and all three service tests were `NOT RUN`. This attempt produced
+no evidence about model startup or vLLM compatibility.
 
-**Runner teardown FAIL. Independent cleanup verification PASS.** The pre-deletion audit reported
-the one Qwen worker as an orphan. The runner terminated the worker and completed the cascade.
-It preserved the audit failure and left the checkpoint at `inventory pending`. After teardown,
-38 independent inventory queries succeeded. The two residual tags identified the terminated
-instance and a deleted NAT gateway. The follow-up project audit and scoped purge preview were
-clean. No live project resources remained. The private scan found no credentials or inference
-payloads. The attempt took 18m 38s including 8m 58s for teardown.
+**Runner teardown FAIL. Independent cleanup verification PASS.** The pre-deletion audit reported the
+one Qwen worker as an orphan. The runner terminated the worker and completed the cascade. It
+preserved the audit failure and left the checkpoint at `inventory pending`. After teardown, 38
+independent inventory queries succeeded. The two residual tags identified the terminated instance
+and a deleted NAT gateway. The follow-up project audit and scoped purge preview were clean. No live
+project resources remained. The private scan found no credentials or inference payloads. The attempt
+took 18m 38s including 8m 58s for teardown.
 
-## Remaining qualification
+### Northern Virginia supervised campaign
 
-[0.35.0](https://github.com/vllm-project/vllm/releases/tag/v0.35.0) changed the Python and CUDA
-versions. [0.36.0](https://github.com/vllm-project/vllm/releases/tag/v0.36.0) changed CUDA
-dependency locking and cache validation. The
-[argument definitions](https://github.com/vllm-project/vllm/blob/v0.36.0/vllm/engine/arg_utils.py)
-and [parser registry](https://github.com/vllm-project/vllm/blob/v0.36.0/vllm/reasoning/__init__.py)
-still include the settings LVX Deploy uses. Confirm effective driver compatibility, tokenizer
-versions and templates against the candidate. Keep the 8,192-token limit and explicitly set 128
-sequences for both 9B comparisons. The [0.34.0 automatic L4 fix](vllm-0.34.0.md#build-fixes) has no
-evidence for automatic use on 0.36.0.
+**December 30, 2026 UTC · PASS after recovery and inventory review.** The supervised runner at
+`4c1cb43b0b9de45c67c8720de1e474c6314832f0` tested CLI candidate
+`5972ec47669b5fde052ff2be3fe99ada7a56e131` in four zones in `us-east-1`. The
+[manifest](../campaigns/vllm-0.36.0.json) SHA-256 was
+`0062245b117ec4e292696a5c35b6e694ba893ea1ce895ea300b8f2f9a94b4d11`. The runtime digest and model
+pins matched the [partial launch](#northern-virginia-partial-image-launch).
 
-We recommend [all eight rows](../policy.md#runtime-promotions) because the shared Python and CUDA
-changes affect every family. Keep the T4, G5 and G6 passes on their recorded revisions. The Virginia
-candidate added qualification controls and a project deletion fix for unstarted models. The runtime,
-model pins and required checks are unchanged.
+- CLI SHA-256 was `cea5aa6a2179c26d374aa8ee8bc51fa18fe670d8026febcfba9bda9fa3141cd9`.
+- Linux AMD64 `lvx-auth` SHA-256 was
+  `33e468570ba38953bf16550c4ead3ba32d35da9153f0c58485f27c311e63d849`.
+- Runner test binary SHA-256 was `02354647c85474e8635239ad39627c39ccffc7edea664dd8b2a7dc7b4a50b814`.
 
-Three rows remain. Test native FP8 on L40S (`large`), Llama (`llama`) and Gemma (`gemma`) for model
-loading, tokenizer and template differences. Confirm gated access before the Llama row. Stop on any
-unresolved failure or cleanup gap. Obtain separate approval for further AWS work and for any later
-promotion.
+**Setup and all three builds PASS.** Preflight verified gated access. Network setup took 4m 19s. One
+worker at a time staged weights and built each image. Each service ran before the next build. The
+project shared networking, staged weights and the runtime cache across resets. The peak allowance
+was two GPUs and 32 G/VT vCPUs. The T4 regression owns lifecycle coverage. The run had no work
+deadline or spending ceiling. Planning allowances were $8 per hour, $20 fixed and $20 for two
+cleanup hours. Actual charges are unknown.
+
+**Services PASS.** All three used the same hardware for build and service. Each passed authenticated
+chat and streaming, usage and operational privacy, CUDA startup, execution precision, the
+8,192-token context boundary, a no-op deployment and two-instance overlap. Gemma and Qwen also
+passed text-only media rejection without fetching. Only Qwen required the reasoning probe.
+
+- **Gemma 4 E4B on `g6e.2xlarge`.** Build and resume took 78m 17s and verification took 6m 45s. All
+  11 checks passed, including service deployment and resume (59m 50s), measurement (3m 52s),
+  two-instance overlap (69m 03s) and reset with shared project verification (12m 51s).
+- **Qwen3.8 27B FP8 on `g6e.4xlarge`.** Build and resume took 107m 29s and verification took 6m 35s.
+  All 12 checks passed. Deployment and resume took 55m 11s and measurement took 8m 07s. Auto Scaling
+  retried capacity failures. Both instances served inference before the interruption. The resumed
+  part of overlap took 12m 09s, followed by 13m 07s for reset and verification.
+- **Llama 3.1 8B Instruct on `g5.2xlarge`.** Build and resume took 122m 19s and verification took 5m
+  17s. All 10 checks passed, including deployment and resume (32m 44s), measurement (8m 33s),
+  overlap (41m 31s) and reset with shared project verification (11m 32s).
+
+**Qwen interruption and recovery.** SDK renewal failed after SSO expiry. Overlap was `BLOCKED` after
+76m 32s at `scale down requested`. The plan requested one instance. Inventory found two healthy
+instances, an active public load balancer and no generator. The approved hold lasted about 89
+minutes at roughly $6.01 per hour for compute plus infrastructure. After sign-in and renewed
+approval, the runner verified the original fleet, reused ten checks and all five benchmark cells,
+then finished scale-down, single-instance inference and restoration of AZ rebalancing. The watcher
+briefly counted only the new check during reset. The removal checkpoint held all 11 passes. The
+final result included all 12 checks. No image or benchmark needed a repeat.
+
+**Warm measurements PASS.** Each cell used one serving instance, five warmups, 30 measured requests
+and a 256-token output limit. The `c6i.large` generator used Transformers 5.22.0 with each model’s
+pinned tokenizer. All 450 measured requests succeeded and ended before the limit.
+
+| Model | Input tokens | Concurrency | Output tokens | Output tokens/s | Median latency (ms) | p95 latency (ms) |
+| ----- | ------------ | ----------: | ------------- | --------------: | ------------------: | ---------------: |
+| Gemma | 518          |           1 | 18–49         |            62.1 |                 357 |              728 |
+| Gemma | 517–518      |           4 | 18–54         |           195.4 |                 440 |              950 |
+| Gemma | 517–518      |           8 | 18–51         |           317.3 |                 514 |              727 |
+| Gemma | 4,092–4,093  |           1 | 18–62         |            44.2 |                 583 |              916 |
+| Gemma | 4,092–4,093  |           4 | 18–53         |            78.8 |               1,135 |            2,052 |
+| Qwen  | 510          |           1 | 13–72         |            22.3 |               2,078 |            2,657 |
+| Qwen  | 509–510      |           4 | 16–86         |            63.7 |               2,586 |            4,402 |
+| Qwen  | 509–510      |           8 | 13–72         |            86.8 |               3,459 |            5,036 |
+| Qwen  | 4,096–4,097  |           1 | 13–78         |            13.3 |               3,421 |            4,270 |
+| Qwen  | 4,096–4,097  |           4 | 13–82         |            22.6 |               7,511 |           13,931 |
+| Llama | 516–517      |           1 | 35–107        |            28.0 |               2,044 |            3,182 |
+| Llama | 516–517      |           4 | 36–135        |            87.1 |               2,660 |            3,928 |
+| Llama | 516–517      |           8 | 36–95         |           129.6 |               2,895 |            4,536 |
+| Llama | 4,092–4,093  |           1 | 28–162        |            21.1 |               3,538 |            5,786 |
+| Llama | 4,092–4,093  |           4 | 28–160        |            42.5 |               7,078 |            9,784 |
+
+**Project teardown PASS. Initial supervisor inventory FAIL. Independent review PASS.** The cascade
+and teardown checks took 2m 39s. Pre-deletion audit, post-deletion audit and scoped purge preview
+passed. All 32 direct inventory queries were empty. The tag index returned eight entries, so the
+original supervisor withheld its verification receipt. Exact service queries found three terminated
+instances, three absent instances, a deleted NAT gateway and an absent snapshot. No live project
+resources remained. No manual deletion was needed.
+
+The development checkout added exact service checks for these residual tags. A separate read-only
+review used the original CLI and campaign evidence. It rechecked all eight IDs, repeated inventory,
+audit and discovery, verified all 33 required checks and validated the private archive. Seven
+entries remained in the tag index at that point. All referred to absent or terminal resources. The
+original failure and archive remain available alongside the follow-up evidence. Both privacy scans
+and archive readbacks passed. The qualification queue now proposes no further tests.
+
+### Qwen 9B scheduler on L4
+
+**December 30, 2026 (Pacific).** This separate diagnostic uses the 0.36.0 `general-g6` model
+revision, digest, `g6.2xlarge` and 8,192-token context. It omits `max-num-seqs` to exercise vLLM’s
+scheduler default. The original campaign explicitly used 128. The private diagnostic revision
+`cea860dadd5794d55013ab6db618c14ddeb217ba` changes only the isolated test harness from `4c1cb43`. It
+preserves the original CLI source and campaign manifest. The offline test verified the generated
+container command and rejected an image with the cap reapplied.
+
+**First setup FAIL. GPU checks NOT RUN.** A separate plan check tried to serialize a YAML timestamp
+as JSON after bootstrap in `us-east-1`. Setup cleanup took 31 seconds. Audit, scoped discovery, all
+28 inventory queries and archive readback passed. No GPU launched. The corrected check compares the
+pin and argument fields directly. It accepted six saved image plans and rejected 12 cases with the
+sequence limit injected into the requested or resolved arguments.
+
+- Setup CLI SHA-256 was `1fd0d610d5f0864568cce020a9dfc9e9e35297adcefccd5a9523ef54ba51aef1`.
+- The unused Linux AMD64 `lvx-auth` SHA-256 was
+  `acadec81642627ad15b910d850182577a0abb4cca502eb64fa84bbf851cceeaa`.
+
+**Second setup PASS. Image build FAIL before worker launch.** Both the requested and resolved image
+arguments contained only `max-model-len=8192`. Strict preflight passed. The diagnostic isolated the
+local catalog by changing `HOME`. The Go module cache was then unavailable to the CLI’s offline
+`lvx-auth` build. No GPU launched and serving was `NOT RUN`. The cascade took 86 seconds. Audit,
+scoped discovery, all 29 inventory queries and archive readback passed. An offline reproduction
+failed with the isolated home and succeeded with explicit `GOMODCACHE` and `GOCACHE` paths. The
+rebuilt sidecar matched the original hash.
+
+- CLI SHA-256 was `ddf1d98d58d25d6bac437370026cd30c7c499089a6de7d6d28e73ee9e4bf4c33`.
+- Diagnostic binary SHA-256 was `586af52aa0e5195b8effd909f87e915e1f65c1a1c864c34b6c3f714848ee445f`.
+
+**Virginia capacity retry BLOCKED.** The isolated sidecar build matched the reviewed hash before
+bootstrap. Pricing, quota, model and runtime pins, four-zone offerings and strict preflight passed.
+The plan and build inputs contained only `max-model-len=8192`. After 1m 42s the image step failed
+with `InsufficientInstanceCapacity` across all four public subnets in `us-east-1`. No instance
+launched. Scheduler startup and all service checks were `NOT RUN`. The cascade passed in 1m 17s.
+Audit, scoped discovery, all 29 independent inventory checks and archive readback passed.
+
+- CLI SHA-256 was `d34b762f4118b854fff330a0fefb100d890bc701c392f2479f42ca30648803ae`.
+- Diagnostic binary SHA-256 was `f688c28ec1da814d773f6606b770d2ac07c304ad6f56d4d9fd8bc95e8ad9132e`.
+- The Linux AMD64 sidecar hash matched the first attempt. The Virginia attempts each allowed one
+  `g6.2xlarge` at a time, eight G/VT vCPUs and no load generator. Planning allowances were $3 per
+  hour, $15 fixed and $10 for two cleanup hours with no overall deadline or spending ceiling. Actual
+  charges are unknown.
+
+**Ohio image build FAIL. Cause unknown.** The same private revision passed build, vet, all 93
+offline test packages and strict preflight. All three `us-east-2` zones offered `g6.2xlarge`. One
+worker launched in `us-east-2a`. The requested and resolved plan and saved build inputs contained
+only `max-model-len=8192`. The model loaded in 137 seconds and used 16.71 GiB. During image warmup,
+vLLM reported `Engine core initialization failed`. The container exited with code 1. Docker reported
+no OOM kill. The image step failed after 21m 44s. All eight subsequent network and service checks
+were `NOT RUN`.
+
+The [worker](../../internal/deploy/providers/aws/workers/imagebuild/image_build_worker.py) saved the
+last 100 container log lines. They began partway through the traceback. Earlier samples showed Mamba
+page sizing but no sequence or cache limit error. In an offline replay, two different synthetic
+errors placed before the saved trace produced identical output from the frozen log reader. The
+evidence cannot distinguish the 0.34.0 cache failure from another startup failure.
+
+Cascade cleanup passed in 7m 19s. All 29 direct inventory checks were empty. EC2 confirmed that the
+single residual tag referred to a terminated instance. Audit, scoped discovery, privacy checks and
+archive readback passed. No resources were retained.
+
+- CLI SHA-256 was `c588183022b15f8e81c8468d8cca235b580f8b8d7e79ae3182c1bb0187755660`.
+- Diagnostic binary SHA-256 was `fd8c552a9b99bb9fd9a4f85a0fecbcf85b67296855ccd08f671e5ac206d4b904`.
+- The Linux AMD64 sidecar hash matched the first attempt. The Ohio run used the same one-GPU scope
+  and planning allowances as Virginia. The on-demand rate was $0.9776 per hour. Actual charges are
+  unknown.
+
+## Promotion review
+
+[0.35.0](https://github.com/vllm-project/vllm/releases/tag/v0.35.0) changed Python and CUDA.
+[0.36.0](https://github.com/vllm-project/vllm/releases/tag/v0.36.0) changed CUDA dependency locking
+and cache validation. Those shared changes warranted
+[all eight rows](../policy.md#runtime-promotions).
+
+The T4, 9B G5 and G6, compact and Ministral passes remain on their recorded revisions. The diff from
+T4 to the final Virginia candidate changed qualification tooling, an offline instance fixture and
+cleanup of unowned model placeholders after project deletion. The runtime, model pins and serving
+behavior stayed the same. The final project exercised successful deletion. It did not reproduce a
+failed first worker launch. Both original 9B tests explicitly used 128 sequences. The separate Ohio
+check below verified automatic selection for 0.36.0 on L4.
+
+**Retain the L4 limit for the candidate.** The [Ohio pass](#ohio-g6-completion) used the same model
+revision, runtime digest, GPU, 8,192-token context and serving settings with an explicit
+`max-num-seqs=128`. The comparison without that flag failed at engine startup. This meets the
+[evidence policy](../policy.md#evidence-for-inherited-settings) for keeping a previously verified
+workaround. The 0.36.0 rule records an unclassified container exit. The 0.34.0 rule still records
+the confirmed Mamba cache failure. Neither the G5 cap nor a Gemma hardware change becomes automatic.
+
+**Automatic selection PASS offline.** Private verification revision
+`059096ac20b2d9d6ca78c929e017b6f523aab4a5` adds the pinned rule, worker diagnostics and test changes
+to the earlier diagnostic. The original campaign manifest is unchanged. Build, vet and all 93
+offline test packages passed. The CLI selected 128 on the exact target, respected explicit values
+and removal, and skipped automatic selection on other targets. The generated container command
+included the limit. The plan check accepted three saved matching plans and rejected 12 altered
+inputs. A synthetic long traceback preserved the first exception and kept the existing log output
+limits. The original Ohio exception remains unknown.
+
+- CLI SHA-256 was `f1cb7d701f20b5c7e5eac7702d8afe78d90a7ab1e317691fbc0356d7eac25779`.
+- Linux AMD64 `lvx-auth` SHA-256 was
+  `c01e7480697e5ca7592e22f7a4506d1b74b19953aa15442a29c836d3a12ad12b`.
+- Verification binary SHA-256 was
+  `7a89d6a9817caf8df840f0b5ea460b0ea515cfd32748502e11e42ffbcfb1b592`.
+
+**Automatic selection PASS on AWS, December 30, 2026 (Pacific).** The private revision above passed
+all ten isolated checks in `us-east-2`. The project used all three eligible zones. It allowed one
+`g6.2xlarge` at a time (eight G/VT vCPUs), temporary public HTTP with disposable authentication and
+synthetic requests. Planning allowances were $3 per hour, $15 fixed and $10 for two cleanup hours.
+There was no work deadline or spending ceiling. The run took 2h 33m including independent
+verification. Actual charges are unknown.
+
+- A fresh image with an empty Local catalog and bundled Community rules requested only
+  `max-model-len=8192`. The CLI reported automatic selection of `max-num-seqs=128`. The requested
+  and resolved plan, generated command and worker inputs agreed. The L4 build in `us-east-2a` passed
+  in 1h 37m 59s. The worker terminated before the service launched.
+- Network edge setup passed in 4m 04s. Service deployment and resume in `us-east-2c` took 31m 11s.
+  Authenticated API and streaming, usage and privacy schema, initial CUDA startup, context boundary,
+  operational privacy and execution precision, and a settled deploy passed. This diagnostic omitted
+  load generation and scaling. The original campaign covers those checks.
+- Cascade cleanup passed in 14m 38s. All 32 direct inventory checks were empty. Exact checks
+  resolved four residual tags to two terminated instances, one deleted NAT gateway and one absent
+  snapshot. Audit, scoped discovery, privacy review and archive readback passed. No resources were
+  retained.
+- The watcher initially displayed 10 of 18 because it counted the full isolated campaign checklist.
+  It now labels diagnostics separately and shows the recorded 10 of 10. The queue excludes
+  diagnostic results even if their checks match a full row.
+
+## Default selection
+
+**December 30, 2026 (Pacific) · APPROVED.** Lucas approved `vllm@v0.36.0` as the recommended default
+for new images after the eight AWS passes and the fresh-image check on `059096ac`. The reviewed
+runtime digest was `sha256:690e6f539ad5745f0637f6eb0aff180733778e80c3a15fbed66952b131456aa2`. The
+catalog selects the version. Image resolution pins the registry digest in each plan.
+
+The review compared the development checkout based on `4c1cb43` with the tested revisions above. The
+automatic rule selects the same arguments as the passing L4 campaign. Other campaign targets keep
+their settings. The worker changes affect diagnostic capture and leave the serving command
+unchanged. The promotion changes default selection, help and guidance. It preserves the historical
+manifests, the 0.34.0 model rules and both versions’ pinned fixes. Reuse the eight original passes
+and the separate automatic selection result. No further AWS run is required for this change.
+
+Both campaign manifests passed the offline image check. Build, vet and all 93 offline Go test
+packages passed. Tests covered omitted and bare `vllm` selection, explicit 0.34.0, `latest`,
+unsupported text-only combinations and preserving a previous image’s tag and digest when a new image
+is added.
+
+[Public results](../../docs/05-references/tested-deployments.md#vllm-0360-on-aws) apply to the
+tested combinations across the recorded builds. This decision leaves the
+[existing support limits](../../docs/03-guides/supported-inference.md#current-limitations) in place.
+Final CLI release review, publication and distribution checks remain separate.

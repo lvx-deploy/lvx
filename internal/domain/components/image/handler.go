@@ -17,6 +17,7 @@ package image
 import (
 	"github.com/spf13/cobra"
 
+	"lvx-deploy/internal/clioutput"
 	"lvx-deploy/internal/command"
 	"lvx-deploy/internal/flags"
 	"lvx-deploy/internal/types/common"
@@ -46,7 +47,7 @@ func (h *Handler) CommandLong() string {
 
 Primary path: "lvx image add <model-ref> …" then "lvx service add" referencing that image.
 
---runtime selects the vLLM version for your model. Omit it or use vllm for the recommended default vllm@v0.34.0. Use vllm@latest for the latest stable release or vllm@<version> for a specific release. LVX Deploy pins the selected container digest when the image is added. Choose a Hugging Face text-generation model compatible with that runtime.
+--runtime selects the vLLM version for your model. Omit it or use vllm for the recommended default ` + clioutput.FormatRuntimeResolveLabel("vllm") + `. Use vllm@latest for the latest stable release or vllm@<version> for a specific release. LVX Deploy pins the selected container digest when the image is added. Choose a Hugging Face text-generation model compatible with that runtime.
 
 Omit --instance-type to use g5.xlarge when the project region offers it. Otherwise LVX Deploy uses the closest eligible single-NVIDIA-GPU x86_64 type that region offers. Pass --instance-type to choose another eligible instance for your model and budget. A close match is selected with a notice. A much larger GPU asks before it is written, and --yes does not accept that jump. An instance type the region does not offer fails the command when EC2 can be asked.
 

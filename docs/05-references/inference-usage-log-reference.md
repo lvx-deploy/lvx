@@ -107,7 +107,7 @@ When the sidecar adds `stream_options.include_usage`, it hides the extra usage-o
 client. Two effects can still be visible.
 
 - A runtime that honors the option can return `"usage": null` on each streamed content chunk.
-- A runtime that rejects the option can fail the request. The default `vllm@v0.34.0` accepts it.
+- A runtime that rejects the option can fail the request. The default `vllm@v0.36.0` accepts it.
 
 ## CloudWatch metric filters for abuse signals
 

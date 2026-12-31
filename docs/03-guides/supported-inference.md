@@ -29,10 +29,10 @@ You can manage image builds, services, endpoints, and API keys through the CLI.
 
 ## Tested deployments
 
-The [v0.1.0 quick start](../05-references/tested-deployments.md#quick-start) passed with
-`Qwen/Qwen2.5-0.5B-Instruct` on `g5.xlarge` using the default `vllm@v0.34.0`.
-[Earlier tests](../05-references/tested-deployments.md#tested-configurations) used different CLI
-revisions. Those results apply only to the recorded configurations and revisions.
+[Eight AWS configurations](../05-references/tested-deployments.md#vllm-0360-on-aws) passed with vLLM
+0.36.0 across several CLI revisions. The
+[v0.1.0 quick start](../05-references/tested-deployments.md#quick-start) used vLLM 0.34.0 with
+`Qwen/Qwen2.5-0.5B-Instruct` on `g5.xlarge`.
 
 Separate candidate runs have exercised private and gated model delivery. See
 [Project credentials](project-credentials.md) for access requirements and qualification limits.
@@ -56,11 +56,13 @@ AWS worker.
 
 #### Text-only integration for selected architectures
 
-With the recommended `vllm@v0.34.0`, LVX Deploy can automatically configure recognized Qwen 3.5,
+With the recommended `vllm@v0.36.0`, LVX Deploy can automatically configure recognized Qwen 3.5,
 Ministral 3, and Gemma 4 vision-language architectures for **text input only**.
 
-- **Qualification.** This integration remains unqualified. Test the exact checkpoint and instance
-  type before production. Individual checkpoints may fail to load or fit.
+- **Coverage.** Check the
+  [tested checkpoints and GPUs](../05-references/tested-deployments.md#vllm-0360-on-aws). Other
+  checkpoints may fail to load or fit. The CLI also retains these integrations for vLLM 0.34.0.
+  Other versions block image creation for these architectures.
 - **Inputs.** Image, audio, video, and multimodal embedding inputs remain unsupported.
 - **Reasoning output.** For the recognized Qwen and Gemma architectures, the image records the
   matching vLLM reasoning parser. It separates generated reasoning output without switching thinking
@@ -72,17 +74,16 @@ LVX Deploy reviews stable vLLM releases before recommending a new default. A new
 available through `vllm@latest` while we check its compatibility. Existing images keep their pinned
 runtime.
 
-| vLLM                                                 | Status       | What this means                                                                           |
-| ---------------------------------------------------- | ------------ | ----------------------------------------------------------------------------------------- |
-| [0.36.0](https://github.com/lvx-deploy/lvx/issues/8) | Under review | The first AWS regression passed. Seven configurations still need testing.                 |
-| [0.35.0](https://github.com/lvx-deploy/lvx/issues/7) | Deferred     | The 0.36.0 review covers these changes, so we're skipping a separate GPU test run.        |
-| 0.34.0                                               | Recommended  | Default for new images. See [tested deployments](../05-references/tested-deployments.md). |
+[vLLM 0.36.0](https://github.com/lvx-deploy/lvx/issues/8) is the recommended default for new images.
+Its qualification included the changes from [0.35.0](https://github.com/lvx-deploy/lvx/issues/7), so
+we skipped a separate GPU run for that version. To keep using the previous default on a new image,
+pass `--runtime vllm@v0.34.0`.
 
 ### Runtime
 
 | Selection                                 | Behavior                                                     |
 | ----------------------------------------- | ------------------------------------------------------------ |
-| Omit `--runtime`, or use `--runtime vllm` | Use the recommended default, currently `vllm@v0.34.0`        |
+| Omit `--runtime`, or use `--runtime vllm` | Use the recommended default, currently `vllm@v0.36.0`        |
 | `--runtime vllm@latest`                   | Discover the latest stable vLLM release designated by GitHub |
 | `--runtime vllm@<version>`                | Use the specified version                                    |
 
@@ -90,17 +91,15 @@ The default matches the [tested deployments](../05-references/tested-deployments
 another vLLM release for compatible text-generation models. The CLI shows a notice when you select a
 version outside the tested baseline.
 
-**Use vLLM 0.34.0 for the recommended text-only configuration.** The
-[0.36.0 qualification candidate](https://github.com/lvx-deploy/lvx/issues/8) also recognizes Qwen
-3.5, Ministral 3 and Gemma 4 for text-only testing when the resolved version is exactly
-`vllm@v0.36.0`. This candidate is unverified. Other versions still block the image build for these
-architectures. The automatic 0.34.0 scheduler fix does not carry over to 0.36.0.
+**Qwen3.5 9B on `g6.2xlarge`.** For the tested model revision and vLLM 0.36.0 digest, LVX Deploy
+automatically sets `max-num-seqs=128`. At 8,192 tokens, startup failed without the limit. A fresh
+image with the automatic setting served authenticated requests. The underlying cause remains
+unknown. Inspect the matching rule with `lvx ic show qwen3.5-9b-scheduler-v036`.
+[Explicit settings take priority](image-build-recovery.md#how-new-images-use-saved-fixes).
 
-Even on the tested version, startup can depend on runtime settings. During testing, Qwen3.5 9B
-failed to start on `g6.2xlarge` (L4) because vLLM couldn't allocate enough cache. The test passed
-with
-[vLLM configured for at most 128 active sequences](../05-references/image-build-recovery-examples.md#mamba-cache-allocation-failure-with-qwen35-9b).
-You can
+The
+[0.34.0 rule](../05-references/image-build-recovery-examples.md#mamba-cache-allocation-failure-with-qwen35-9b)
+addresses a confirmed cache allocation failure. You can
 [tune scheduling and memory](../02-deployment/04-models-and-images.md#tune-memory-and-scheduling)
 for other configurations. User settings and shared reports do not expand tested coverage.
 
@@ -132,7 +131,7 @@ The [quick start](../01-getting-started/03-quick-start.md) uses these settings.
 | Setting                  | Value                        |
 | ------------------------ | ---------------------------- |
 | Model                    | `Qwen/Qwen2.5-0.5B-Instruct` |
-| Runtime                  | `vllm@v0.34.0`               |
+| Runtime                  | `vllm@v0.36.0`               |
 | Image worker and service | `g5.xlarge` when available   |
 
 Adjust these choices for your workload. Maintainers record exact revisions, results, and limitations

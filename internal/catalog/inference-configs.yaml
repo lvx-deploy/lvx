@@ -1,5 +1,5 @@
 schema_version: 1
-catalog_revision: 1
+catalog_revision: 2
 
 # Model rules select text-only serving and parsing for a specific runtime release.
 model_rules:
@@ -30,7 +30,7 @@ model_rules:
     version: "0.34.0"
     reasoning_parser: gemma4
 
-  # Candidate rules for the 0.36.0 campaign. Build fixes remain scoped to their original pins.
+  # vLLM 0.36.0. Keep the 0.34.0 rules above for pinned images.
   - id: qwen3.5-v036
     name: Qwen3.5
     architecture: Qwen3_5ForConditionalGeneration
@@ -58,8 +58,7 @@ model_rules:
     version: "0.36.0"
     reasoning_parser: gemma4
 
-# Each fix identifies the failed build. See the retry evidence in
-# test/qualification/results/vllm-0.34.0.md under "Build fixes".
+# See qualification/results/vllm-<version>.md for the evidence behind each pinned fix.
 build_fixes:
   - id: qwen3.5-9b-scheduler
     model_rule: qwen3.5
@@ -80,6 +79,24 @@ build_fixes:
       (238 blocks) and in the December 22 Ohio rerun (241 blocks). Both passed
       with 128 sequences at 8,192 tokens. Ohio also verified that a fresh image
       reused the fix and served authenticated inference.
+  - id: qwen3.5-9b-scheduler-v036
+    model_rule: qwen3.5-v036
+    repo_id: Qwen/Qwen3.5-9B
+    revision: c202236235762e1c871ad0ccb60c8ee5ba337b9a
+    runtime: vllm
+    version: v0.36.0
+    digest: sha256:690e6f539ad5745f0637f6eb0aff180733778e80c3a15fbed66952b131456aa2
+    instance_type: g6.2xlarge
+    failure: unclassified_container_exit
+    automatic: true
+    inference:
+      runtime_args:
+        max-num-seqs: "128"
+    recorded_at: 2026-12-30
+    reason: >-
+      At 8,192 tokens the L4 passed with 128 sequences. Without the limit,
+      the container exited during engine initialization. The cause is unknown.
+      Retain the tested limit without assuming the 0.34.0 cache failure recurred.
   - id: gemma-4-e4b-l40s
     model_rule: gemma-4
     repo_id: google/gemma-4-E4B-it

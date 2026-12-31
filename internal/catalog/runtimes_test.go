@@ -42,7 +42,7 @@ func TestResolveRuntimeImageRejectsVLLMOmni(t *testing.T) {
 }
 
 func TestVLLMQualifiedDefault(t *testing.T) {
-	const wantTag = "v0.34.0"
+	const wantTag = "v0.36.0"
 	if got, ok := RuntimeDefaultTag("vllm"); !ok || got != wantTag {
 		t.Fatalf("RuntimeDefaultTag(vllm) = %q, %v; want %q, true", got, ok, wantTag)
 	}

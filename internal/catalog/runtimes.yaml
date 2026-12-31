@@ -9,7 +9,7 @@ runtimes:
     description: "vLLM is a fast and easy-to-use library for LLM inference and serving."
 
     image_template: "docker.io/vllm/vllm-openai:{tag}"
-    default_tag: "v0.34.0"
+    default_tag: "v0.36.0"
     github_repo: "vllm-project/vllm"
 
     container_port: 8000

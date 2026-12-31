@@ -1,8 +1,8 @@
 # Qualification policy
 
 Qualification records what LVX Deploy exercised on an exact candidate and configuration. Users
-should read [tested deployments](../docs/05-references/tested-deployments.md). Maintainers use
-the [runbook](runbook.md) to execute checks and [results](README.md) to assess outcomes. The
+should read [tested deployments](../docs/05-references/tested-deployments.md). Maintainers use the
+[runbook](runbook.md) to execute checks and [results](README.md) to assess outcomes. The
 [supported-inference guide](../docs/03-guides/supported-inference.md) owns support claims.
 
 ## Choose the checks
@@ -53,17 +53,16 @@ uncommitted evidence. Publish only successful combinations and what they demonst
 
 ## Runtime promotions
 
-The development default is `vllm@v0.34.0`, changed at the maintainer's request on December 5, 2026
-so omitted runtime selection matches the tested text-only integrations. Eight bounded v0.34.0 rows
-passed on different candidates, including an internal T4 fixture. This default-selection decision
-does not approve a final release candidate. See the
-[recorded disposition](results/vllm-0.34.0.md#default-selection). Choose the final frozen candidate,
-assess intervening changes, and record required reruns or justified reuse. Separate candidate passes
-do not establish a same-candidate matrix.
+The development default is `vllm@v0.36.0`. The maintainer approved
+[default selection](results/vllm-0.36.0.md#default-selection) on December 30, 2026 after all eight
+configurations and a separate L4 scheduler check passed. Keep the
+[0.34.0 decision](results/vllm-0.34.0.md#default-selection) with its original evidence. The results
+span multiple CLI revisions. Review the final release candidate separately and record any required
+reruns or justified reuse.
 
-Use the [release assessment](../MAINTAINING.md#decide-whether-to-run-live-tests) to decide
-whether the benefit warrants testing. Check every campaign row offline before requesting live work.
-For a default change, the minimum representative live suite covers four rows.
+Use the [release assessment](../MAINTAINING.md#decide-whether-to-run-live-tests) to decide whether
+the benefit warrants testing. Check every campaign row offline before requesting live work. For a
+default change, the minimum representative live suite covers four rows.
 
 | Row          | Coverage purpose                               |
 | ------------ | ---------------------------------------------- |
@@ -92,12 +91,39 @@ benchmarks for every upstream release. Record actual reruns and gaps, and obtain
 tied to the final candidate before changing defaults or public support. Discovery and release
 numbering do not promote a runtime automatically.
 
+### Evidence for inherited settings
+
+A passing row qualifies the arguments and hardware it actually used. Before recommending a default,
+[compare those settings](runbook.md#review-inherited-settings) with a new image that omits the
+runtime version and any manual workaround. Separate three decisions.
+
+- **Explicit configuration.** Keep a tested setting in a recipe with its scope and limitations. A
+  successful override alone cannot establish that the runtime needs it.
+- **Automatic fix.** Keep existing rules pinned. For a new fix, establish the matching failure and
+  successful recovery on the exact model revision, runtime digest and instance type. A successful
+  unmodified run needs no new fix.
+  - To retain a previously verified workaround, compare a confirmed inference startup failure
+    without the setting with a pass using it on the candidate. Match the model revision, runtime
+    digest, GPU, context and other serving settings. Verify the effective arguments in both builds.
+  - If only the underlying exception is missing, record the symptom and the unknown cause. Reuse the
+    comparison without repeating the failure. Infrastructure failures, conflicting evidence and
+    unverified settings do not qualify.
+  - Add a separate pinned rule. Before promotion, verify automatic selection on a fresh image,
+    authenticated inference and cleanup. Preserve the older runtime’s evidence and rules.
+- **Different hardware.** A pass on a larger GPU applies to that GPU. A smaller GPU is optional
+  unless the proposed behavior or support claim depends on it.
+
+Resolve any gap that affects the proposed default or narrow the recommendation to the demonstrated
+behavior. Record optional experiments separately. Reuse unaffected evidence with a reason. Recheck
+only the affected paths unless the change has wider impact. Follow the
+[promotion procedure](runbook.md#change-the-recommended-runtime) after review.
+
 ### Qualification modes
 
-Review [the remaining queue](runbook.md#review-the-qualification-queue) before each attempt.
-Keep the original evidence and candidate revision for every pass. Approve spending and time
-limits independently. Uncapped spending requires an explicit decision. Resource limits, operation
-timeouts, current prices, monitoring, cleanup reserves and retention approvals still apply.
+Review [the remaining queue](runbook.md#review-the-qualification-queue) before each attempt. Keep
+the original evidence and candidate revision for every pass. Approve spending and time limits
+independently. Uncapped spending requires an explicit decision. Resource limits, operation timeouts,
+current prices, monitoring, cleanup reserves and retention approvals still apply.
 
 **Placement and capacity.** [Plan four available zones](runbook.md#choose-qualification-zones) for
 fresh workload tests, or three where only three are available. Check offerings for all required
@@ -121,9 +147,9 @@ detached worker can run alongside a single-instance service. Confirm worker term
 scaling. Keep one deployment writer and one service at a time. A shared failure or uncertain launch
 stops the campaign.
 
-Each row owns its service, endpoint, key, load generator, measurements, applicable
-reasoning and media probes, and two-instance overlap. Check startup, authentication, streaming,
-context, execution precision, privacy and no-op deployment on every row.
+Each row owns its service, endpoint, key, load generator, measurements, applicable reasoning and
+media probes, and two-instance overlap. Check startup, authentication, streaming, context, execution
+precision, privacy and no-op deployment on every row.
 
 **Isolation.** Use the existing single-row test for cold-cache checks, uncertain shared state,
 failure reproduction or changes to shared behavior. It also exercises key and replacement checks on

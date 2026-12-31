@@ -47,20 +47,20 @@ func TestResolveVerboseOutput_Golden(t *testing.T) {
 	PrintResolvingRuntime(ctx, "vllm")
 	runtimeResolved := plan.RuntimeResolution{
 		Runtime:          plan.RuntimeTypeVLLM,
-		Tag:              "v0.34.0",
+		Tag:              "v0.36.0",
 		UpstreamImageRef: "docker.io/vllm/vllm-openai@sha256:abc",
 		Digest:           "sha256:abc",
 		FullSizeBytes:    100,
 		ResolvedAt:       fixed,
 	}
 	PrintResolvedRuntimeDetail(ctx, []string{
-		"HEAD https://index.docker.io/v2/vllm/vllm-openai/manifests/v0.34.0",
-		"GET https://hub.docker.com/v2/repositories/vllm/vllm-openai/tags/v0.34.0/",
+		"HEAD https://index.docker.io/v2/vllm/vllm-openai/manifests/v0.36.0",
+		"GET https://hub.docker.com/v2/repositories/vllm/vllm-openai/tags/v0.36.0/",
 	}, nil)
 	PrintResolvedRuntimeSummary(ctx, runtimeResolved, RuntimeResolveSummaryInput{
 		CatalogRef:       "vllm",
-		CatalogTaggedURI: "docker.io/vllm/vllm-openai:v0.34.0",
-		RegistryTag:      "v0.34.0",
+		CatalogTaggedURI: "docker.io/vllm/vllm-openai:v0.36.0",
+		RegistryTag:      "v0.36.0",
 	})
 
 	AssertGolden(t, "resolve_verbose_sample", buf.String())
@@ -79,12 +79,12 @@ func TestResolveDebugOutput_Golden(t *testing.T) {
 	PrintResolvingRuntime(ctx, "vllm")
 	PrintResolvedRuntimeDetail(ctx, nil, []registry.WireExchange{
 		{
-			RequestLine: "HEAD https://index.docker.io/v2/vllm/vllm-openai/manifests/v0.34.0",
+			RequestLine: "HEAD https://index.docker.io/v2/vllm/vllm-openai/manifests/v0.36.0",
 			Body:        []byte("digest: sha256:abc\n"),
 		},
 		{
-			RequestLine: "GET https://hub.docker.com/v2/repositories/vllm/vllm-openai/tags/v0.34.0/",
-			Body:        []byte(`{"name":"v0.34.0","full_size":100,"digest":"sha256:abc"}`),
+			RequestLine: "GET https://hub.docker.com/v2/repositories/vllm/vllm-openai/tags/v0.36.0/",
+			Body:        []byte(`{"name":"v0.36.0","full_size":100,"digest":"sha256:abc"}`),
 		},
 	})
 

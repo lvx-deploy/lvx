@@ -135,8 +135,34 @@ func TestWorkloadImageRequiresPinnedResolvedSettings(t *testing.T) {
 	}
 }
 
-// The campaign records successful inputs. Only a documented failure followed
-// by recovery warrants automatic tuning or a hardware recommendation.
+// The 0.36.0 L4 comparison established a startup failure, but its cause is unknown.
+func TestCandidateQualificationBuildFix(t *testing.T) {
+	campaign, _, _, err := loadWorkloadCampaign("vllm-0.36.0.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	seen := false
+	for _, row := range campaign.Rows {
+		target := catalog.InferenceTarget{RepoID: row.Model, Revision: row.Revision, Runtime: plan.RuntimeTypeVLLM, Tag: campaign.RuntimeVersion, Digest: campaign.RuntimeDigest, InstanceType: row.InstanceType}
+		matches := inferencefix.Matches(target, nil, inferencefix.BuiltIn())
+		if row.ID == "general-g6" {
+			seen = true
+			if row.MaxModelLen != 8192 || row.MaxNumSeqs != 128 || len(matches) != 1 || matches[0].Kind != inferencefix.Exact || !matches[0].Automatic || !matches[0].Unclassified() || matches[0].Inference.RuntimeArgs["max-num-seqs"] != "128" {
+				t.Fatalf("unexpected L4 settings: %+v", matches)
+			}
+		} else {
+			for _, m := range matches {
+				if m.Kind == inferencefix.Exact && m.Automatic {
+					t.Fatalf("unexpected automatic fix on %s: %+v", row.ID, m)
+				}
+			}
+		}
+	}
+	if !seen {
+		t.Fatal("missing L4 comparison")
+	}
+}
+
 func TestQualificationBuildFixes(t *testing.T) {
 	campaign, _, _, err := loadWorkloadCampaign("vllm-0.34.0.json")
 	if err != nil {

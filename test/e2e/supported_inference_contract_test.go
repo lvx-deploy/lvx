@@ -77,7 +77,7 @@ func testSupportedInferenceLifecycle(t *testing.T) {
 		endpointID,
 		keyID,
 		"type: vllm",
-		"tag: v0.34.0",
+		"tag: v0.36.0",
 		"digest: sha256:e2e",
 	} {
 		if !strings.Contains(planBody, want) {
@@ -88,7 +88,7 @@ func testSupportedInferenceLifecycle(t *testing.T) {
 	imageHelp := h.Run("image", "--help").AssertSuccess(t)
 	imageHelp.AssertContains(t, "--runtime selects the vLLM version for your model")
 	addHelp := h.Run("image", "add", "--help").AssertSuccess(t)
-	addHelp.AssertContains(t, "default: vllm@v0.34.0")
+	addHelp.AssertContains(t, "default: vllm@v0.36.0")
 	assertNoObsoleteInferenceGuidance(t, imageOut.Output+planOut.Output+deployOut.Output+imageHelp.Output+addHelp.Output)
 }
 

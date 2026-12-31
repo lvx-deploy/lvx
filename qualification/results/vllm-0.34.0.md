@@ -4,10 +4,10 @@ In November 2026, LVX Deploy successfully built and served seven model/instance 
 as authenticated APIs on AWS. Each completed 150 measured streaming requests without failures. A
 separate small-model test on a T4 GPU also passed its deployment and recovery checks.
 
-The November tests used several development versions and still await maintainer review.
-The [December 27 quick start](#december-27-quick-start) failed on `f81b719` and
-[passed on a fresh project](#december-27-quick-start-rerun) after the fix in `570421f`.
-The CLI [defaults to vLLM 0.34.0](#default-selection). The results do not establish that every
+The November tests used several development versions and still await maintainer review. The
+[December 27 quick start](#december-27-quick-start) failed on `f81b719` and
+[passed on a fresh project](#december-27-quick-start-rerun) after the fix in `570421f`. The
+[v0.1.0 default](#default-selection) was vLLM 0.34.0. The results do not establish that every
 configuration passes on a single release candidate.
 
 This is the maintainer results summary, updated **December 27, 2026**. For a short introduction to
@@ -19,8 +19,8 @@ The November tests used `vllm@v0.34.0`, `x86_64`, one NVIDIA GPU per instance, a
 combined prompt and output limit**. The image-build worker and the service used the same instance
 type. The seven configurations below ran in Northern Virginia (`us-east-1`). Each model link points
 to the exact revision tested. The candidate column identifies the CLI commit that passed for that
-row. The [campaign manifest](../campaigns/vllm-0.34.0.json) was
-prepared later and may differ from the original test inputs.
+row. The [campaign manifest](../campaigns/vllm-0.34.0.json) was prepared later and may differ from
+the original test inputs.
 
 | Model                                                                                                                                  | Instance      | GPU  | Weight precision | Test date  | Candidate  |
 | -------------------------------------------------------------------------------------------------------------------------------------- | ------------- | ---- | ---------------- | ---------- | ---------- |
@@ -112,9 +112,9 @@ review.
 
 The November 29 **Qwen3.5 9B on `g5.xlarge`** build `5739413b` reached inference health. The
 two-instance overlap check failed and `738a7123` passed with temporary `AZRebalance` suspension. The
-[campaign](../campaigns/vllm-0.34.0.json) specifies 128 sequences for
-both 9B rows. Pass `--runtime-arg max-num-seqs=128` explicitly to reproduce `general-g5`. The
-evidence does not show the default scheduler failing on G5.
+[campaign](../campaigns/vllm-0.34.0.json) specifies 128 sequences for both 9B rows. Pass
+`--runtime-arg max-num-seqs=128` explicitly to reproduce `general-g5`. The evidence does not show
+the default scheduler failing on G5.
 
 The Qwen3.5 4B output allowance and Ministral measurement tokenizer were test changes. AWS capacity,
 startup timeouts, image creation and fleet rebalancing belong in operational findings. None
@@ -123,14 +123,14 @@ establishes another per-model memory setting.
 ## Default selection
 
 On December 5, 2026, the maintainer requested v0.34.0 as the development default after an omitted
-`--runtime` selected v0.32.0 and rejected Qwen3.5 4B. The CLI now uses v0.34.0 for omitted
+`--runtime` selected v0.32.0 and rejected Qwen3.5 4B. The CLI then used v0.34.0 for omitted
 `--runtime` and `--runtime vllm`, matching the recognized text-only integrations and the runtime
 used in this campaign. Explicit runtime versions and existing digest-pinned images retain their
 selected versions.
 
-This decision changes default selection; it does not approve the historical evidence as a final
-release matrix. No new live AWS run was authorized by this change. Final candidate review, an impact
-assessment, and required reruns or justified evidence reuse remain pending.
+The decision covered default selection only. No new live AWS run was authorized by this change. The
+historical evidence still spans multiple release candidates. On December 30, the maintainer
+[approved vLLM 0.36.0 for new images](vllm-0.36.0.md#default-selection).
 
 ## December 24 quick start
 
@@ -150,68 +150,65 @@ settings and stopped at image readiness. It did not exercise the default quick s
 ## December 27 quick start
 
 **FAIL on first deployment.** The standalone macOS ARM64 CLI built from
-`f81b719250c9179b60d9775d8e4a5ffdf801af30` passed strict preflight and built a ready AMI.
-The service passed both CUDA probes and started inference. The load balancer stayed unhealthy.
-The local inference health check returned HTTP 200, but `lvx-auth` repeatedly exited while
-reading its missing S3 manifest. The installed sidecar matched the embedded binary and the role
-had read permission for the expected object.
+`f81b719250c9179b60d9775d8e4a5ffdf801af30` passed strict preflight and built a ready AMI. The
+service passed both CUDA probes and started inference. The load balancer stayed unhealthy. The local
+inference health check returned HTTP 200, but `lvx-auth` repeatedly exited while reading its missing
+S3 manifest. The installed sidecar matched the embedded binary and the role had read permission for
+the expected object.
 
-The pre-service check used the bucket recorded when the plan was built. On a new project it
-skipped the manifest write even though an earlier phase created the bucket. We stopped the
-readiness watch. The cleanup routine resumed deployment before deleting the service. With the
-bucket now recorded, the manifest appeared, the sidecar health check returned HTTP 200, and the
-service, endpoint and key became active. This recovery does not qualify the first deployment.
-Authenticated model listing, chat, streaming, usage and operational privacy assertions, and the
-settled no-op checks were **NOT RUN**.
+The pre-service check used the bucket recorded when the plan was built. On a new project it skipped
+the manifest write even though an earlier phase created the bucket. We stopped the readiness watch.
+The cleanup routine resumed deployment before deleting the service. With the bucket now recorded,
+the manifest appeared, the sidecar health check returned HTTP 200, and the service, endpoint and key
+became active. This recovery does not qualify the first deployment. Authenticated model listing,
+chat, streaming, usage and operational privacy assertions, and the settled no-op checks were **NOT
+RUN**.
 
 ### December 27 inputs and disposition
 
 - The run used the [December 24 model and runtime pins](feature-coverage.md#december-24-g5-checks)
   from the same campaign manifest. Both the image worker and the single fixed-capacity service used
   `g5.xlarge` in `us-east-1`. The CLI selected the defaults with no runtime argument overrides.
-- One disposable project used two zones, one NAT gateway and a public HTTP endpoint. The limits
-  were two GPUs, eight G/VT vCPUs, four hours of work, two hours for cleanup and $30 total,
-  including $10 reserved for cleanup. Actual charges remain unreconciled.
-- CLI SHA-256 was `3c5b1272b462769c75ef04ab18e9dc795e0c745c3c0b075586d1a1f04e9de7ec`.
-  Linux AMD64 `lvx-auth` SHA-256 was
-  `ab22c28992fbf5a487dad65324defe29efb5d3d4b061359fea66ef646d5d0af4`.
+- One disposable project used two zones, one NAT gateway and a public HTTP endpoint. The limits were
+  two GPUs, eight G/VT vCPUs, four hours of work, two hours for cleanup and $30 total, including $10
+  reserved for cleanup. Actual charges remain unreconciled.
+- CLI SHA-256 was `3c5b1272b462769c75ef04ab18e9dc795e0c745c3c0b075586d1a1f04e9de7ec`. Linux AMD64
+  `lvx-auth` SHA-256 was `ab22c28992fbf5a487dad65324defe29efb5d3d4b061359fea66ef646d5d0af4`.
 - **Cleanup passed.** The pre-delete audit, cascade teardown, post-delete audit and scoped purge
-  preview passed. Direct inventory confirmed both instances terminated and no live project
-  resources remained across compute, storage, networking, logs, secrets, IAM, bootstrap and ECR.
-  Four lingering tag records matched the terminated instances, deleted NAT gateway and removed
-  snapshot. The retained transcript scan found no sensitive payloads. No DNS or certificates
-  were used.
-- An offline regression reproduced the incorrect order. PR #4 changed the pre-service check
-  to account for a bucket created earlier in the same deployment.
+  preview passed. Direct inventory confirmed both instances terminated and no live project resources
+  remained across compute, storage, networking, logs, secrets, IAM, bootstrap and ECR. Four
+  lingering tag records matched the terminated instances, deleted NAT gateway and removed snapshot.
+  The retained transcript scan found no sensitive payloads. No DNS or certificates were used.
+- An offline regression reproduced the incorrect order. PR #4 changed the pre-service check to
+  account for a bucket created earlier in the same deployment.
 
 ### December 27 quick start rerun
 
 **PASS on a fresh project.** Candidate `570421f761f21c3e6a71a1b48dc1e08560760b10` used the
-[same pins, settings and limits](#december-27-inputs-and-disposition) as the failed attempt.
-The standalone macOS ARM64 CLI deployed Qwen2.5 0.5B Instruct with vLLM 0.34.0 on
-`g5.xlarge` in `us-east-1` without a detach, resume or manual change.
+[same pins, settings and limits](#december-27-inputs-and-disposition) as the failed attempt. The
+standalone macOS ARM64 CLI deployed Qwen2.5 0.5B Instruct with vLLM 0.34.0 on `g5.xlarge` in
+`us-east-1` without a detach, resume or manual change.
 
-- CLI SHA-256 was `9a4d4fff69c964d129189573bcdbfe18f748a955e1b09a807a86c36b33a898ca`.
-  Linux AMD64 `lvx-auth` SHA-256 was
-  `73707a51ec0c2e46f785ab33ace08ad6383f5b508deab127d1217211b8e99e94`.
-- Strict preflight, image build, staged sidecar verification and worker termination passed. The
-  S3 manifest timestamp preceded EC2 service launch by 18 seconds. CUDA startup and execution
-  precision checks passed. Inference became healthy with zero Docker restarts.
-- Model listing rejected missing and invalid keys with HTTP 401. Authenticated model listing
-  and both streaming and non-streaming chat passed. Usage and operational log privacy checks
-  passed. A second plan and deploy each reported zero operations.
+- CLI SHA-256 was `9a4d4fff69c964d129189573bcdbfe18f748a955e1b09a807a86c36b33a898ca`. Linux AMD64
+  `lvx-auth` SHA-256 was `73707a51ec0c2e46f785ab33ace08ad6383f5b508deab127d1217211b8e99e94`.
+- Strict preflight, image build, staged sidecar verification and worker termination passed. The S3
+  manifest timestamp preceded EC2 service launch by 18 seconds. CUDA startup and execution precision
+  checks passed. Inference became healthy with zero Docker restarts.
+- Model listing rejected missing and invalid keys with HTTP 401. Authenticated model listing and
+  both streaming and non-streaming chat passed. Usage and operational log privacy checks passed. A
+  second plan and deploy each reported zero operations.
 - **Cleanup passed.** The pre-delete audit, cascade teardown, post-delete audit and scoped purge
-  preview passed. Direct checks confirmed both instances terminated and the AMI and snapshot
-  were gone. No live project resources remained across compute, storage, networking, logs,
-  secrets, IAM, bootstrap or ECR. Four stale tag records matched the two terminated
-  instances, deleted NAT gateway and removed snapshot. The transcript scan found no credentials
-  or user payloads. Actual charges remain unreconciled.
+  preview passed. Direct checks confirmed both instances terminated and the AMI and snapshot were
+  gone. No live project resources remained across compute, storage, networking, logs, secrets, IAM,
+  bootstrap or ECR. Four stale tag records matched the two terminated instances, deleted NAT gateway
+  and removed snapshot. The transcript scan found no credentials or user payloads. Actual charges
+  remain unreconciled.
 
-LVX Deploy [v0.1.0](https://github.com/lvx-deploy/lvx/releases/tag/v0.1.0) shipped from
-`570421f` on December 27, 2026. This rerun covered the first deployment and teardown of the
-[quick start](../../docs/05-references/tested-deployments.md#quick-start). It did not repeat
-the November benchmarks, scaling, recovery or other model configurations. The runtime default
-and support scope are unchanged.
+LVX Deploy [v0.1.0](https://github.com/lvx-deploy/lvx/releases/tag/v0.1.0) shipped from `570421f` on
+December 27, 2026. This rerun covered the first deployment and teardown of the
+[quick start](../../docs/05-references/tested-deployments.md#quick-start). It did not repeat the
+November benchmarks, scaling, recovery or other model configurations. The runtime default and
+support scope are unchanged.
 
 ## Maintainer follow-up
 

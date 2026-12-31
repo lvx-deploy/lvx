@@ -21,7 +21,10 @@ import (
 	"strings"
 	"testing"
 
+	"gopkg.in/yaml.v3"
+
 	"lvx-deploy/internal/defaults"
+	"lvx-deploy/internal/types/plan"
 )
 
 func TestRuntimeScope_ImageAddRejectsOmniWithoutPlanMutation(t *testing.T) {
@@ -57,12 +60,40 @@ func TestRuntimeScope_OmittedVersionUsesQualifiedDefault(t *testing.T) {
 
 	out := h.RunWithEnv(stubHFPipelineEnv(t, "text-generation"),
 		"image", "add", "org/model", "--yes").AssertSuccess(t)
-	out.AssertContains(t, "Resolving runtime vllm@v0.34.0")
+	out.AssertContains(t, "Resolving runtime vllm@v0.36.0")
 	out.AssertNotContains(t, "Runtime Version Selected")
 	planBody := h.ReadPlanFile()
-	for _, want := range []string{"tag: v0.34.0", "digest: sha256:e2e"} {
+	for _, want := range []string{"tag: v0.36.0", "digest: sha256:e2e"} {
 		if !strings.Contains(planBody, want) {
 			t.Fatalf("plan missing %q:\n%s", want, planBody)
+		}
+	}
+}
+
+func TestRuntimeScope_DefaultChangePreservesPinnedImage(t *testing.T) {
+	h := NewTestHelper(t)
+	h.InitProject("runtime-pins", "us-west-2").AssertSuccess(t)
+	env := stubHFPipelineEnv(t, "text-generation")
+	h.RunWithEnv(env, "image", "add", "org/old", "--name", "old", "--runtime", "vllm@v0.34.0", "--yes").
+		AssertSuccess(t).AssertContains(t, "The recommended default is v0.36.0")
+	// Use a distinct digest so re-resolving the old image against the stub would be visible.
+	const previousDigest = "sha256:20fdb089454afbb324efa4110a2c025ff7b27cc1a086e07aa580b18df8ad1ce1"
+	const stubDigest = "sha256:e2e0000000000000000000000000000000000000000000000000000000000001"
+	h.replacePlanText(t, "digest: "+stubDigest, "digest: "+previousDigest)
+	h.replacePlanText(t, "@"+stubDigest, "@"+previousDigest)
+	h.RunWithEnv(env, "image", "add", "org/new", "--name", "new", "--yes").AssertSuccess(t)
+	h.Run("plan").AssertSuccess(t)
+	var p plan.Project
+	if err := yaml.Unmarshal([]byte(h.ReadPlanFile()), &p); err != nil || len(p.Images) != 2 {
+		t.Fatalf("expected both images: %v", err)
+	}
+	for _, img := range p.Images {
+		tag, digest := "v0.36.0", stubDigest
+		if img.Name == "old" {
+			tag, digest = "v0.34.0", previousDigest
+		}
+		if img.Resolved == nil || img.Resolved.Runtime.Tag != tag || img.Resolved.Runtime.Digest != digest || !strings.HasSuffix(img.Resolved.Runtime.UpstreamImageRef, "@"+digest) {
+			t.Fatalf("unexpected runtime pin for %s: %+v", img.Name, img.Resolved)
 		}
 	}
 }
@@ -73,7 +104,7 @@ func TestRuntimeScope_ExplicitNonDefaultIsUnverified(t *testing.T) {
 
 	out := h.RunWithEnv(stubHFPipelineEnv(t, "text-generation"),
 		"image", "add", "org/model", "--runtime", "vllm@v0.32.0", "--yes").AssertSuccess(t)
-	out.AssertContains(t, "v0.32.0. The recommended default is v0.34.0")
+	out.AssertContains(t, "v0.32.0. The recommended default is v0.36.0")
 	out.AssertContains(t, "This selection is outside our current tested baseline")
 	if got := strings.Count(out.Output, "This selection is outside our current tested baseline"); got != 1 {
 		t.Fatalf("runtime-version notice count = %d, want 1:\n%s", got, out.Output)
@@ -86,7 +117,7 @@ func TestRuntimeScope_ExplicitNonDefaultIsUnverified(t *testing.T) {
 func TestRuntimeScope_ImageHelpNamesQualifiedDefault(t *testing.T) {
 	h := NewTestHelper(t)
 	out := h.Run("image", "add", "--help").AssertSuccess(t)
-	out.AssertContains(t, "default: vllm@v0.34.0")
+	out.AssertContains(t, "default: vllm@v0.36.0")
 	out.AssertContains(t, "vllm@latest for latest stable")
 }
 

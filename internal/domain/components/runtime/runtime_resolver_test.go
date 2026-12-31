@@ -51,7 +51,7 @@ func TestResolveFromRefDetail_CaptureWireOrder(t *testing.T) {
 		trace.WireExchanges[0].RequestLine,
 		trace.WireExchanges[1].RequestLine,
 	} {
-		if !strings.Contains(value, "v0.34.0") {
+		if !strings.Contains(value, "v0.36.0") {
 			t.Fatalf("default resolve value %q does not contain qualified tag", value)
 		}
 		if strings.Contains(value, "latest") {
@@ -74,8 +74,8 @@ func TestResolveFromRefDetail_NoWireWhenCaptureOff(t *testing.T) {
 	if res.Runtime != plan.RuntimeTypeVLLM {
 		t.Fatalf("runtime = %q", res.Runtime)
 	}
-	if res.Tag != "v0.34.0" {
-		t.Fatalf("tag = %q, want v0.34.0", res.Tag)
+	if res.Tag != "v0.36.0" {
+		t.Fatalf("tag = %q, want v0.36.0", res.Tag)
 	}
 	if res.Digest == "" || !strings.Contains(res.UpstreamImageRef, "@"+res.Digest) {
 		t.Fatalf("runtime is not digest-pinned: %+v", res)

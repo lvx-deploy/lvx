@@ -23,8 +23,8 @@ func TestFormatRuntimeResolveLabel(t *testing.T) {
 		ref  string
 		want string
 	}{
-		{"", "vllm@v0.34.0"},
-		{"vllm", "vllm@v0.34.0"},
+		{"", "vllm@v0.36.0"},
+		{"vllm", "vllm@v0.36.0"},
 		{"vllm:latest", "vllm@latest"},
 		{"vllm:v0.24.0", "vllm@v0.24.0"},
 	}

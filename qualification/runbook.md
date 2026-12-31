@@ -7,8 +7,8 @@ runbook covers execution; [results](README.md) record outcomes. Ordinary tests s
 
 ### Enable GitHub notifications
 
-The [watcher](../.github/workflows/vllm-releases.yml) runs on the default branch at 16:23 UTC
-daily. It skips the job until you configure a recipient. Enable GitHub Actions and Issues, then open
+The [watcher](../.github/workflows/vllm-releases.yml) runs on the default branch at 16:23 UTC daily.
+It skips the job until you configure a recipient. Enable GitHub Actions and Issues, then open
 **Settings → Secrets and variables → Actions → Variables**. Create the repository variable
 `LVX_VLLM_MAINTAINER` with one GitHub login or `org/team` slug, without the leading `@`. Remove it
 to pause the watcher. For email, enable **Participating** emails in
@@ -27,9 +27,9 @@ again. The watcher has no AWS or AI step.
 
 ### Prepare a candidate locally
 
-Use the Go version listed in [`go.mod`](../go.mod) or newer and an authenticated GitHub CLI
-(`gh`). Replace `0.36.0` with the version from the issue. You can run the commands yourself or use a
-coding agent with access to the checkout.
+Use the Go version listed in [`go.mod`](../go.mod) or newer and an authenticated GitHub CLI (`gh`).
+Replace `0.36.0` with the version from the issue. You can run the commands yourself or use a coding
+agent with access to the checkout.
 
 **With a coding agent**, give it this prompt from the repository root. For a read-only assessment,
 ask it to skip changes and campaign preparation.
@@ -52,12 +52,13 @@ investigating. Reuse its exact inputs when testing fixes. Track the reviewed man
 candidate before live work.
 
 **For manual preparation**, run these commands from the repository root. The first reads GitHub and
-Docker Hub and creates a draft under [campaigns](campaigns/). It
-copies the default campaign's rows and dependency pins, sets a new campaign ID, version and digest,
-and refuses to overwrite an existing file. The second checks all vLLM campaigns offline.
+Docker Hub and creates a draft under [campaigns](campaigns/). It copies the default campaign's rows
+and dependency pins, sets a new campaign ID, version and digest, and refuses to overwrite an
+existing file. Set `VERSION` to the numeric release under review, newer than the current default.
+For an existing campaign, skip preparation. The second command checks all vLLM campaigns offline.
 
 ```bash
-go run ./scripts/qualify-vllm prepare 0.36.0
+go run ./scripts/qualify-vllm prepare "$VERSION"
 env -u LVX_E2E_AWS NO_COLOR=1 go test ./test/e2e -run '^TestWorkloadImageMatchesCampaignExpectations$' -count=1
 ```
 
@@ -68,13 +69,95 @@ check uses synthetic metadata. A mismatch identifies an integration to review be
 A match alone says nothing about whether the container starts on the target GPU.
 
 Preserve existing pins and unknown-version safeguards. Run the
-[offline checks](../CONTRIBUTING.md#working-locally) with live AWS disabled. Record which
-revision and campaigns each check covered. Classify the result with the
+[offline checks](../CONTRIBUTING.md#working-locally) with live AWS disabled. Record which revision
+and campaigns each check covered. Classify the result with the
 [release assessment](../MAINTAINING.md#decide-whether-to-run-live-tests) and draft the
-[issue update](../MAINTAINING.md#make-each-decision-visible). Record failures even when
-deferring. For an approved live row, set `LVX_E2E_AWS_WORKLOAD_MANIFEST` to the reviewed tracked
-filename, such as `vllm-0.36.0.json`. Keep the default unchanged pending separate promotion
-approval.
+[issue update](../MAINTAINING.md#make-each-decision-visible). Record failures even when deferring.
+For an approved live row, set `LVX_E2E_AWS_WORKLOAD_MANIFEST` to the reviewed tracked filename, such
+as `vllm-0.36.0.json`. Keep the default unchanged pending separate promotion approval.
+
+## Review a completed qualification
+
+Start offline in the active checkout. Replace `0.36.0` with the tested version. To review a
+completed campaign with the skill, ask `$qualify-vllm review 0.36.0 for promotion, offline only`.
+For the underlying evidence, run the following command.
+
+```bash
+python3 -B qualification/scripts/qualification_queue.py 0.36.0 --json
+```
+
+1. Compare the [queue](#review-the-qualification-queue) with the
+   [required coverage](policy.md#runtime-promotions) and the [runtime summary](README.md). Check
+   each required row, lifecycle coverage, privacy review, teardown, direct inventory and archive
+   verification. Trace cleanup warnings to their attempts and any independent follow-up. Preserve
+   the original failure. Resolve missing evidence before scheduling another deployment.
+2. Identify the proposed CLI commit, manifest hash, runtime tag and digest. Compare each passing
+   revision with that commit using `git diff TESTED_SHA CANDIDATE_SHA`. Review changes to image
+   resolution, build and service behavior, authentication, cleanup and test assertions. Record why
+   each earlier pass applies or which checks need repeating. Investigate digest drift before reuse.
+3. Record the coverage and outstanding decisions in the existing
+   [version summary](result-template.md#decision-and-next-action). Keep the qualification result,
+   recommendation and maintainer decision separate.
+
+### Review inherited settings
+
+Compare the previous [model rules and build fixes](../internal/catalog/inference-configs.yaml) with
+the candidate manifest and generated image arguments. Check the new image path with the candidate
+runtime and no manual workaround. Identify which settings came from the campaign, which the CLI
+supplies and which vLLM chooses. Check for matching Local or Community fixes that could silently
+reapply an omitted argument. A test of the runtime default must establish that the effective command
+really omitted the argument.
+
+For each difference, apply the [evidence policy](policy.md#evidence-for-inherited-settings). Use
+existing exact evidence first. If a live comparison is necessary, propose an isolated test. Keep the
+model revision, runtime digest, GPU, context and other arguments fixed. Vary only the setting under
+review. Verify the effective command and rule source. Preserve the original campaign and its passing
+results. **Obtain fresh [approval](#freeze-the-scope) before any AWS work.** Verify
+[cleanup](#cleanup-and-disposition) even if the diagnostic fails or stops early.
+
+- **Build and serving pass without the override.** Record startup, authenticated inference and
+  cleanup. Leave the new runtime free of that automatic fix for the tested combination.
+- **Startup fails without a previously verified workaround.** Compare the effective inputs with the
+  passing candidate build under the [evidence policy](policy.md#evidence-for-inherited-settings). If
+  the cause is unknown but the comparison qualifies, record the observed symptom. Skip another
+  failure reproduction. If the failure signature is available, preserve it.
+- **The comparison is inconclusive.** Investigate differences, conflicting results or missing
+  inputs. Capacity, credentials and incomplete cleanup cannot establish a need for a runtime fix.
+
+Test exact matching, near misses, explicit overrides and removal offline. For a retained setting,
+use a fresh image with an empty Local catalog, the bundled Community catalog and the pinned
+candidate runtime. Omit the flag under review. Verify the automatic notice, requested and resolved
+plan, build inputs and generated command. Require authenticated inference and verified teardown
+before promotion. Keep this check separate from the original campaign.
+
+For example, both 0.36.0 Qwen 9B rows set `max-num-seqs=128` explicitly. To verify the
+[retained L4 limit](results/vllm-0.36.0.md#qwen-9b-scheduler-on-l4), pass only `max-model-len=8192`
+on `g6.2xlarge` and check that the CLI adds 128. The
+[0.34.0 recovery test](#inference-catalog-recovery) expects a specific failure. Testing Gemma on L4
+is a separate hardware experiment while the recommendation stays on L40S.
+
+### Change the recommended runtime
+
+1. Draft a [tracking issue update](../MAINTAINING.md#make-each-decision-visible) with the results,
+   unresolved risks, workaround decisions and next action. If required checks or cleanup remain
+   unresolved, keep the current default. Otherwise request explicit maintainer approval for the
+   candidate commit, runtime tag and digest, proposed behavior and scope of public claims.
+2. After approval, update `default_tag` in the [runtime catalog](../internal/catalog/runtimes.yaml),
+   matching model rules and any approved fixes. Update CLI help, warnings, examples and tests. Check
+   omitted runtime selection and bare `vllm`, explicit older versions, `latest`, unknown versions
+   and existing pinned images. Preserve historical manifests, measurements and fixes.
+3. Update [release status](../docs/03-guides/supported-inference.md#vllm-release-status) and
+   [tested deployments](../docs/05-references/tested-deployments.md) for the approved combinations.
+   Rerun [the offline campaign test](#prepare-a-candidate-locally) against the existing manifests,
+   the [offline suite](../CONTRIBUTING.md#working-locally),
+   [documentation checks](../CONTRIBUTING.md#documentation) and
+   [website preview](../MAINTAINING.md#preview-local-changes). Review the final diff for changes
+   that invalidate evidence or exceed approval. Record the decision and any required retests.
+4. Prepare the PR with the evidence and limitations. Release and publication need separate
+   authorization. Follow [CLI release](../MAINTAINING.md#prepare-a-cli-release) and
+   [website publication](../MAINTAINING.md#verify-the-published-source) procedures. Verify the
+   distributed CLI and Homebrew installation before announcing availability. With permission, link
+   the shipped release and close the tracking issue.
 
 ## Freeze the scope
 
@@ -89,8 +172,8 @@ directory below `.lvx-deploy/live/` in its frozen checkout. Choose a
 [qualification mode](policy.md#qualification-modes) before preparing the plan.
 
 - **Isolated row.** Prepare only the pending pinned image and credentials expected by
-  [the isolated scenario](../test/e2e/workload_matrix_aws_test.go). It owns provisioning and teardown.
-  For `regression`, include the pinned
+  [the isolated scenario](../test/e2e/workload_matrix_aws_test.go). It owns provisioning and
+  teardown. For `regression`, include the pinned
   [Qwen2.5 7B CPU staging fixture](../test/e2e/workload_failure_helpers_test.go) in the approval
   alongside the 0.5B serving model. The staging test interrupts a CPU worker and retries the
   download.
@@ -122,23 +205,23 @@ revision. The runner always comes from the clean checkout. Both revisions must c
 campaign bytes. The private `identity.json` binds the runner, CLI, sidecar, model pins and runtime
 digest. Preserve both checkouts and use the original runner for every continuation.
 
-The supervisor uses one build worker and tests each service before building the next image.
-Gemma goes first by default when pending. A capacity rejection after a sibling launches can leave
-the CLI session blocked. Never replay a partial batch. A confirmed zero-launch rejection keeps
-its retry count and next eligible time through recovery. A fresh approved resume after exhaustion
-can begin another retry schedule. Two service instances still overlap during scaling checks.
+The supervisor uses one build worker and tests each service before building the next image. Gemma
+goes first by default when pending. A capacity rejection after a sibling launches can leave the CLI
+session blocked. Never replay a partial batch. A confirmed zero-launch rejection keeps its retry
+count and next eligible time through recovery. A fresh approved resume after exhaustion can begin
+another retry schedule. Two service instances still overlap during scaling checks.
 
 ### Preview and approve
 
 Read the [credential requirements](#qualification-credentials). Set `LVX_QUALIFICATION_ACCOUNT`
 privately to the approved 12-digit account. The supervisor uses the configured profile and explicit
 region. Review the candidate diff, earlier cleanup exceptions, gated model access, hardware,
-noncompute costs and transfer allowance. The automatic price check covers EC2 compute. A human
-must verify the rest of the envelope against regional prices before approval.
+noncompute costs and transfer allowance. The automatic price check covers EC2 compute. A human must
+verify the rest of the envelope against regional prices before approval.
 
-The following example previews the Virginia proposal offline. It grants no approval. The
-example allows a public HTTP endpoint, disposable keys, synthetic traffic and one load generator.
-It proposes uncapped spending, no work deadline and no retention. AWS has no hard billing stop.
+The following example previews the Virginia proposal offline. It grants no approval. The example
+allows a public HTTP endpoint, disposable keys, synthetic traffic and one load generator. It
+proposes uncapped spending, no work deadline and no retention. AWS has no hard billing stop.
 
 ```bash
 scope=(--attempt "$ATTEMPT" --region us-east-1 --zones 4 --retention none
@@ -149,20 +232,20 @@ scope=(--attempt "$ATTEMPT" --region us-east-1 --zones 4 --retention none
 
 Choose `--ceiling USD` in place of `--uncapped` for an estimated cutoff. Add `--minutes MINUTES`
 only for an approved deadline. Choose `--retention idle` only with separate approval for ongoing
-idle costs. The `active` choice also requires approval for indefinite unverified or active SSO
-holds with possible GPU and endpoint charges. The maintainer monitors costs during all holds.
-The preview binds the private scope and checkpoint. After explicit approval, set `APPROVAL` to
-the preview hash and repeat the exact command with both live gates.
+idle costs. The `active` choice also requires approval for indefinite unverified or active SSO holds
+with possible GPU and endpoint charges. The maintainer monitors costs during all holds. The preview
+binds the private scope and checkpoint. After explicit approval, set `APPROVAL` to the preview hash
+and repeat the exact command with both live gates.
 
 ```bash
 LVX_E2E_AWS=1 ./qualification/qualify run 0.36.0 "${scope[@]}" --approve "$APPROVAL"
 ```
 
-The supervisor checks the CLI and SDK identities, prices, quota, usage, offerings, image digest
-and gated access before bootstrap. It records its heartbeat in `status.json` and its own events
-in `progress.jsonl` beside `workspace.json`. A stale heartbeat grants no permission to retry.
-Use `watch --attempt "$ATTEMPT" --events` to see the merged timeline. If the command stops,
-inspect the current project, checkpoint, inventory and cleanup owner before continuing.
+The supervisor checks the CLI and SDK identities, prices, quota, usage, offerings, image digest and
+gated access before bootstrap. It records its heartbeat in `status.json` and its own events in
+`progress.jsonl` beside `workspace.json`. A stale heartbeat grants no permission to retry. Use
+`watch --attempt "$ATTEMPT" --events` to see the merged timeline. If the command stops, inspect the
+current project, checkpoint, inventory and cleanup owner before continuing.
 
 ### Controls and recovery
 
@@ -178,29 +261,35 @@ requesting a pause. Wait for a verified checkpoint. An abort requests teardown. 
 ```
 
 The last two commands preview a change. Repeat with `--approve` only after explicit approval.
-Controls become available when the Go work window opens. Before that point, monitor bootstrap
-and verify ownership after any interruption. Never start a competing writer.
+Controls become available when the Go work window opens. Before that point, monitor bootstrap and
+verify ownership after any interruption. Never start a competing writer.
 
-Preview `resume`, `recover` or `cleanup` with the same scope options and no version argument.
-Use `resume` for an idle pause and `recover` for an unverified savepoint after checking that
-the prior writer stopped. Use `cleanup` with `--retention none` once teardown starts. Each
-continuation requires fresh approval, its own preview hash and both live gates. If no valid
-checkpoint remains after handoff, cleanup performs read-only checks. Investigate any remaining
-resources using the original project and the [failure procedure](#diagnose-a-qualification-failure).
+Preview `resume`, `recover` or `cleanup` with the same scope options and no version argument. Use
+`resume` for an idle pause and `recover` for an unverified savepoint after checking that the prior
+writer stopped. Use `cleanup` with `--retention none` once teardown starts. Each continuation
+requires fresh approval, its own preview hash and both live gates. If no valid checkpoint remains
+after handoff, cleanup performs read-only checks. Investigate any remaining resources using the
+original project and the [failure procedure](#diagnose-a-qualification-failure).
 
-Review private inventory counts and the verified evidence archive. Confirm exact resource
-absence, external cleanup and privacy separately. A clean inventory cannot turn a failed test
-or audit into a pass. Keep the [original evidence](#original-evidence) and update the version
-summary before making a release decision.
+The AWS tag index can retain deleted resources. For instance, NAT gateway and snapshot tags, the
+supervisor checks exact IDs in the same account and region. Only an absent resource, a terminated
+instance or a deleted NAT gateway can clear that tag. The private archive retains the original
+counts and the service-specific findings. Other tags, uncertain responses and nonempty direct
+queries still block verification.
+
+Review private inventory counts and the verified evidence archive. Confirm exact resource absence,
+external cleanup and privacy separately. A clean inventory cannot turn a failed test or audit into a
+pass. Keep the [original evidence](#original-evidence) and update the version summary before making
+a release decision.
 
 ## Find a qualification project
 
 For legacy workspaces and isolated scenarios, use the matching checkout and procedure below.
 
 From the clean CLI checkout, prepare one private workspace per attempt with the
-[workspace script](scripts/qualification_workspace.py). This local step freezes the current
-commit and reserves an empty project directory. It makes no AWS calls and grants no approval. Choose
-one example. Replace the version and ordered row IDs with the reviewed selection.
+[workspace script](scripts/qualification_workspace.py). This local step freezes the current commit
+and reserves an empty project directory. It makes no AWS calls and grants no approval. Choose one
+example. Replace the version and ordered row IDs with the reviewed selection.
 
 ```bash
 # Shared campaign
@@ -227,9 +316,9 @@ private, including logs and local project configuration.
 | `project/lvx-state.yaml`          | Observed resources and operation journals after bootstrap                         |
 | `campaign.json` or `results.json` | Link to shared progress or isolated results once the runner writes them           |
 | `evidence/work-window.json`       | Budget, cutoff, control requests and accepted deadline changes                    |
-| `evidence/heartbeat.json`        | Runner liveness, region, last AWS check and optional cached SSO expiry            |
-| `evidence/progress.jsonl`        | Timestamped campaign events or isolated workload steps                             |
-| `evidence/<row>/progress.jsonl`  | Service steps for a shared campaign                                               |
+| `evidence/heartbeat.json`         | Runner liveness, region, last AWS check and optional cached SSO expiry            |
+| `evidence/progress.jsonl`         | Timestamped campaign events or isolated workload steps                            |
+| `evidence/<row>/progress.jsonl`   | Service steps for a shared campaign                                               |
 | `logs/runner.log`                 | Private output from the launch commands below                                     |
 | `evidence/`                       | Original results, diagnostics and numbered snapshots, including pre-cleanup state |
 
@@ -341,10 +430,10 @@ becomes discoverable when its Go work window opens.
 ./qualification/qualify watch
 ```
 
-The monitor finds the active workspace under `../qualification-evidence/` and refreshes every
-five seconds. Press **Ctrl-C** to close the monitor. The runner keeps working. If more than one
-run is active, use `--attempt ID` or pass the workspace to the legacy monitor. A resumed campaign keeps the same
-workspace. The monitor reads its newest work window and merges events from earlier invocations.
+The monitor finds the active workspace under `../qualification-evidence/` and refreshes every five
+seconds. Press **Ctrl-C** to close the monitor. The runner keeps working. If more than one run is
+active, use `--attempt ID` or pass the workspace to the legacy monitor. A resumed campaign keeps the
+same workspace. The monitor reads its newest work window and merges events from earlier invocations.
 
 ```bash
 # Watch a specific workspace.
@@ -357,20 +446,20 @@ python3 -B qualification/monitor/qualification_monitor.py --latest --once
 python3 -B qualification/monitor/qualification_monitor.py "$RUN" --events
 ```
 
-The monitor reads private local records. It makes no AWS calls and sends no commands. When piped,
-it prints one snapshot. The image column reports build results. A passed build can remain in the
+The monitor reads private local records. It makes no AWS calls and sends no commands. When piped, it
+prints one snapshot. The image column reports build results. A passed build can remain in the
 history after the row reset removes its AMI. Open operation times run from the last recorded start.
 Work time and the peak cost estimate cover the selected invocation, including its fixed cost and
 cleanup reserve. Check AWS billing separately.
 
-The runner writes a heartbeat every five seconds through normal teardown. A gap of 30 seconds
-marks the heartbeat stale. A fresh heartbeat confirms only that the runner can publish updates.
-Check the operation separately if no checkpoint advances for 30 minutes. A closed work window
-can still have cleanup in progress. Confirm final inventory before declaring cleanup complete.
+The runner writes a heartbeat every five seconds through normal teardown. A gap of 30 seconds marks
+the heartbeat stale. A fresh heartbeat confirms only that the runner can publish updates. Check the
+operation separately if no checkpoint advances for 30 minutes. A closed work window can still have
+cleanup in progress. Confirm final inventory before declaring cleanup complete.
 
-The AWS line shows the last recorded access check. The runner reads only the expiration time
-from the selected profile's local SSO token cache when available. The monitor warns with 30
-minutes left. Cached role credentials can outlive the SSO token, and token refresh can fail.
+The AWS line shows the last recorded access check. The runner reads only the expiration time from
+the selected profile's local SSO token cache when available. The monitor warns with 30 minutes left.
+Cached role credentials can outlive the SSO token, and token refresh can fail.
 [Check renewal independently](#qualification-credentials). Older workspaces can lack a heartbeat.
 For bootstrap, early preflight or standalone cleanup, follow `logs/runner.log` and `campaign.json`.
 
@@ -493,10 +582,9 @@ Use a private run sheet, not copied historical account values. The
 
 For **isolated** workload execution also set `LVX_E2E_AWS_RUN_WORKLOAD_MATRIX=1` and
 `LVX_E2E_AWS_WORKLOAD_ROW`. `LVX_E2E_AWS_WORKLOAD_MANIFEST` selects a tracked filename under
-[campaigns](campaigns/), defaulting to `vllm-0.34.0.json`; it is not
-an arbitrary path. Optional `LVX_E2E_AWS_WORKLOAD_REVISION` and
-`LVX_E2E_AWS_WORKLOAD_RUNTIME_DIGEST` are assertions and must match that manifest. Record its actual
-SHA-256.
+[campaigns](campaigns/), defaulting to `vllm-0.34.0.json`; it is not an arbitrary path. Optional
+`LVX_E2E_AWS_WORKLOAD_REVISION` and `LVX_E2E_AWS_WORKLOAD_RUNTIME_DIGEST` are assertions and must
+match that manifest. Record its actual SHA-256.
 
 | Workload variables                                                                                            | Required meaning                                                                 |
 | ------------------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------- |
@@ -549,11 +637,11 @@ python3 qualification/scripts/qualification-env.py --dockerhub -- go test ./test
 ```
 
 Do not run these commands without all required authorization and settings. For feature checks,
-review the [scenario source](../test/e2e/) for its exact opt-in gate and starting plan. Each of these
-scenarios owns a disposable project through teardown and inventory.
+review the [scenario source](../test/e2e/) for its exact opt-in gate and starting plan. Each of
+these scenarios owns a disposable project through teardown and inventory.
 
-| Scenario                                                      | Additional gate                         | Required starting point                                                                                       |
-| ------------------------------------------------------------- | --------------------------------------- | ------------------------------------------------------------------------------------------------------------- |
+| Scenario                                                           | Additional gate                         | Required starting point                                                                                       |
+| ------------------------------------------------------------------ | --------------------------------------- | ------------------------------------------------------------------------------------------------------------- |
 | [Concurrent images](../test/e2e/concurrent_images_aws_test.go)     | `LVX_E2E_AWS_RUN_CONCURRENT_IMAGES=1`   | Two pending pinned image builds, two-GPU ceiling, Docker Hub token                                            |
 | [Concurrent services](../test/e2e/concurrent_services_aws_test.go) | `LVX_E2E_AWS_RUN_CONCURRENT_SERVICES=1` | One READY image, settled edge, two pending service/endpoint/key branches with distinct paths, two-GPU ceiling |
 | [Model diversity](../test/e2e/model_diversity_aws_test.go)         | `LVX_E2E_AWS_RUN_MODEL_DIVERSITY=1`     | One pending pinned TinyLlama image, edge disabled, one-GPU ceiling, Docker Hub token                          |
@@ -596,9 +684,9 @@ any earlier evidence before counting the campaign toward promotion.
 2. Price the **whole campaign**. Include bootstrap, network uptime between rows, retained weights
    and caches, CPU staging, simultaneous GPU workers, retained AMIs and snapshots, two-instance
    overlap, temporary load generators, retries and cleanup. Approve the build concurrency and the
-   [CPU staging worker](../docs/03-guides/staging-and-image-build.md#choose-a-staging-worker)
-   when two workers need the same new checkpoint. Check both Standard and G/VT quotas. Use one set
-   of the workload budget variables above. Record the spending choice and
+   [CPU staging worker](../docs/03-guides/staging-and-image-build.md#choose-a-staging-worker) when
+   two workers need the same new checkpoint. Check both Standard and G/VT quotas. Use one set of the
+   workload budget variables above. Record the spending choice and
    [confirm the work window](#confirm-the-work-window). Start the clock immediately before
    bootstrap. Include row resets in work time and reserve separate time and money for teardown.
 3. Initialize and bootstrap one disposable project. Configure Docker Hub and any required Hugging
@@ -727,9 +815,9 @@ newly approved project. Never adopt an abandoned project.
 
 When a check fails, a run stops or a continuation is refused, report the first failure and the
 project's current disposition separately. The runner records evidence and controls cleanup. The
-[qualification skill](../.agents/skills/qualify-vllm/SKILL.md) reviews that evidence and
-recommends the next action. For a planned pause after successful builds, report readiness, costs and
-available actions.
+[qualification skill](../.agents/skills/qualify-vllm/SKILL.md) reviews that evidence and recommends
+the next action. For a planned pause after successful builds, report readiness, costs and available
+actions.
 
 #### Check the project first
 
@@ -1022,15 +1110,16 @@ For unattended recovery on macOS, keep the frozen checkout in `candidate/`, alon
 Compile the test binary with `go test -c -o ../recovery.test ./test/e2e`. The sheet records the
 candidate SHA and absolute directory, runner, eight work hours, SHA-256 lines for the three binaries
 and campaign, and the project and workload settings checked by
-[the supervisor](scripts/qualification_recovery.py). Omit secrets, clocks and live gates. Set
-the approved region in the sheet for both deployment and cleanup. This scenario permits `us-east-1`,
+[the supervisor](scripts/qualification_recovery.py). Omit secrets, clocks and live gates. Set the
+approved region in the sheet for both deployment and cleanup. This scenario permits `us-east-1`,
 `us-east-2`, or `us-west-2`. The qualification locator still supplies the operator profile and token
 source.
 
-From the frozen checkout, run `python3 -B qualification/scripts/qualification_recovery.py ../run-sheet.json check`
-offline. After approval for this exact candidate, deployment and scoped teardown, replace `check`
-with `run --approve <full-candidate-sha>`. The supervisor waits for a separate `launchd` watchdog
-with `caffeinate` before starting the one-shot test. Use `status` to read the last events. Preserve
+From the frozen checkout, run
+`python3 -B qualification/scripts/qualification_recovery.py ../run-sheet.json check` offline. After
+approval for this exact candidate, deployment and scoped teardown, replace `check` with
+`run --approve <full-candidate-sha>`. The supervisor waits for a separate `launchd` watchdog with
+`caffeinate` before starting the one-shot test. Use `status` to read the last events. Preserve
 `evidence/progress.jsonl`, `evidence/results.json` and `supervision/` privately. A verified cleanup
 does not imply a passing test. Check all scenario results.
 

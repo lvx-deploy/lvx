@@ -107,7 +107,7 @@ const (
 	ServiceInstanceTypeDesc = "EC2 instance type for the service fleet. v0.1 requires one NVIDIA GPU and x86_64; default g5.xlarge when offered, otherwise the closest eligible regional type. Cannot change after deploy - add a service and cut over the endpoint."
 
 	ServiceRuntime     = "runtime"
-	ServiceRuntimeDesc = "vLLM runtime: recommended default: vllm@v0.34.0; use vllm@latest for latest stable, or vllm@<version> for a specific version. The selected container digest is pinned."
+	ServiceRuntimeDesc = "Recommended default: %s. Use vllm@latest for latest stable or vllm@<version> for a specific version. The selected container digest is pinned."
 
 	ServiceMinInstances      = "min-instances"
 	ServiceMinInstancesShort = "i"

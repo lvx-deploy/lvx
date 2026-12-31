@@ -61,11 +61,11 @@ func TestRuntimeVersionPolicyNotices(t *testing.T) {
 		}
 	}
 
-	if got := runtimeVersionPolicyNotices(imageWithTag("v0.34.0"), "", inferencepolicy.ActionCreate); len(got) != 0 {
+	if got := runtimeVersionPolicyNotices(imageWithTag("v0.36.0"), "", inferencepolicy.ActionCreate); len(got) != 0 {
 		t.Fatalf("qualified default notices = %+v", got)
 	}
 
-	if got := runtimeVersionPolicyNotices(imageWithTag("v0.34.0"), "vllm@latest", inferencepolicy.ActionCreate); len(got) != 0 {
+	if got := runtimeVersionPolicyNotices(imageWithTag("v0.36.0"), "vllm@latest", inferencepolicy.ActionCreate); len(got) != 0 {
 		t.Fatalf("latest matching default notices = %+v", got)
 	}
 
@@ -73,7 +73,7 @@ func TestRuntimeVersionPolicyNotices(t *testing.T) {
 	if len(got) != 1 || got[0].Code != clioutput.WarnInferenceRuntimeVersionUnverified || got[0].Level != clioutput.LevelInfo {
 		t.Fatalf("non-default notices = %+v", got)
 	}
-	for _, want := range []string{"Image test (img-test1234)", "v0.31.0", "recommended default is v0.34.0"} {
+	for _, want := range []string{"Image test (img-test1234)", "v0.31.0", "recommended default is v0.36.0"} {
 		if !strings.Contains(got[0].Details, want) {
 			t.Fatalf("details missing %q: %s", want, got[0].Details)
 		}

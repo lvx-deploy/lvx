@@ -15,18 +15,23 @@
 package image
 
 import (
+	"fmt"
+
 	"github.com/spf13/cobra"
 
+	"lvx-deploy/internal/clioutput"
 	"lvx-deploy/internal/command"
 	"lvx-deploy/internal/flags"
 )
+
+var runtimeFlagHelp = fmt.Sprintf(flags.ServiceRuntimeDesc, clioutput.FormatRuntimeResolveLabel("vllm"))
 
 type flagRegistrar struct{}
 
 func (f *flagRegistrar) RegisterAddFlags(cmd *cobra.Command, opts *ImageAddOptions) {
 	addOpts := opts
 
-	cmd.Flags().StringVar(&addOpts.Runtime, flags.ServiceRuntime, "", flags.ServiceRuntimeDesc)
+	cmd.Flags().StringVar(&addOpts.Runtime, flags.ServiceRuntime, "", runtimeFlagHelp)
 	cmd.Flags().StringVar(&addOpts.InstanceType, flags.ImageInstanceType, "", flags.ImageInstanceTypeDesc)
 	cmd.Flags().StringVarP(&addOpts.Name, flags.Name, flags.NameShort, "", flags.NameDesc)
 	cmd.Flags().StringVarP(&addOpts.Desc, flags.Desc, flags.DescShort, "", flags.DescDesc)
@@ -42,7 +47,7 @@ func (f *flagRegistrar) RegisterEditFlags(cmd *cobra.Command, opts *ImageEditOpt
 	cmd.Flags().StringVarP(&tempName, flags.Name, flags.NameShort, "", flags.NameDesc)
 	cmd.Flags().StringVarP(&tempDesc, flags.Desc, flags.DescShort, "", flags.DescDesc)
 	cmd.Flags().StringVarP(&tempModel, flags.ServiceModel, flags.ServiceModelShort, "", flags.ServiceModelDesc)
-	cmd.Flags().StringVar(&tempRuntime, flags.ServiceRuntime, "", flags.ServiceRuntimeDesc)
+	cmd.Flags().StringVar(&tempRuntime, flags.ServiceRuntime, "", runtimeFlagHelp)
 	cmd.Flags().StringVar(&tempInstanceType, flags.ImageInstanceType, "", flags.ImageInstanceTypeDesc)
 	registerRuntimeArgs(cmd, &opts.RuntimeArgs, &opts.RemoveRuntimeArgs)
 	command.BindResolveVerboseFlag(cmd, editOpts)
